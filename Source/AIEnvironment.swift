@@ -57,7 +57,6 @@ final class AIEnvironment: ObservableObject {
     @Published private(set) var checkedAt: Date?
     @Published private(set) var claudeQuota: ProviderQuota?
     @Published private(set) var agyQuota: ProviderQuota?
-    @Published private(set) var querying = false
 
     private let home = FileManager.default.homeDirectoryForCurrentUser
     static var python: String? {
@@ -67,8 +66,58 @@ final class AIEnvironment: ObservableObject {
 
     var active: [DetectedAI] { tools.filter(\.running) }
     private var lastRunning = Set<String>()
-    private var lastQuery = Date.distantPast
-    private var selectedCLI: URL?
+    @Published private(set) var setup = [String: String]()
+    @Published private(set) var deepseekQuota: ProviderQuota?
+    private var nextCheck = [String: Date]()
+    private var busy = Set<String>()
+
+    private func automatic(_ tool: DetectedAI, force: Bool = false) {
+        let id = tool.id
+        guard ["claude", "agy", "deepseek"].contains(id),
+              !CommandLine.arguments.contains("--render-preview"),
+              !CommandLine.arguments.contains("--smoke-test"),
+              !busy.contains(id), force || Date() >= nextCheck[id, default: .distantPast] else { return }
+        guard let python = Self.python, let script = Bundle.main.url(forResource: "ai_quota", withExtension: "py") else {
+            setup[id] = "缺少 Python 或额度组件"
+            return
+        }
+        busy.insert(id)
+        if setup[id] == nil { setup[id] = "正在自动接入…" }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = ["-I", script.path, "auto", id]
+            process.standardInput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            let output = Pipe()
+            process.standardOutput = output
+            var quota: ProviderQuota?
+            do {
+                try process.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 { quota = try? JSONDecoder().decode(ProviderQuota.self, from: data) }
+            } catch {}
+            let result = quota ?? ProviderQuota(rows: [], capturedAt: nil, status: "自动接入失败，稍后重试")
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.busy.remove(id)
+                self.nextCheck[id] = Date().addingTimeInterval(id == "claude" ? 600 : 60)
+                self.setup[id] = result.status ?? "已接入"
+                if id == "agy" { self.agyQuota = result }
+                if id == "deepseek" { self.deepseekQuota = result }
+            }
+        }
+    }
+
+    func sample(_ id: String) -> ProviderQuota? {
+        switch id {
+        case "claude": return claudeQuota
+        case "agy": return agyQuota
+        case "deepseek": return deepseekQuota
+        default: return nil
+        }
+    }
 
     func checkRunning() {
         let ids = Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.compactMap(\.bundleIdentifier))
@@ -77,8 +126,7 @@ final class AIEnvironment: ObservableObject {
 
     func refreshSamples(force: Bool = false) {
         if active.contains(where: { $0.id == "claude" }) { reloadClaude() }
-        if let cli = active.first(where: { $0.id == "agy" })?.cli, cli == selectedCLI,
-           force || Date().timeIntervalSince(lastQuery) >= 60 { queryAntigravity(cli) }
+        for tool in active { automatic(tool, force: force) }
     }
 
     func scan() {
@@ -102,6 +150,7 @@ final class AIEnvironment: ObservableObject {
             return DetectedAI(provider: provider, app: app, cli: cli, running: active != nil)
         }
         checkedAt = Date()
+        for tool in tools where tool.running || nextCheck[tool.id] == nil { automatic(tool) }
         reloadClaude()
     }
 
@@ -110,47 +159,5 @@ final class AIEnvironment: ObservableObject {
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16_384,
               let data = try? Data(contentsOf: url) else { claudeQuota = nil; return }
         claudeQuota = try? JSONDecoder().decode(ProviderQuota.self, from: data)
-    }
-
-    private func shellQuote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-    func copyClaudeStatusLine() {
-        guard let python = Self.python, let script = Bundle.main.url(forResource: "ai_quota", withExtension: "py") else { return }
-        let command = "\(shellQuote(python)) \(shellQuote(script.path)) capture-claude"
-        guard let data = try? JSONSerialization.data(withJSONObject: ["statusLine": ["type": "command", "command": command]], options: [.prettyPrinted, .sortedKeys]),
-              let snippet = String(data: data, encoding: .utf8) else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(snippet, forType: .string)
-    }
-
-    func queryAntigravity(_ cli: URL) {
-        guard !querying else { return }
-        guard let python = Self.python, let script = Bundle.main.url(forResource: "ai_quota", withExtension: "py") else {
-            agyQuota = ProviderQuota(rows: [], capturedAt: nil, status: "缺少 Python 或额度组件")
-            return
-        }
-        selectedCLI = cli
-        lastQuery = Date()
-        querying = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: python)
-            process.arguments = [script.path, "agy", cli.path]
-            process.standardInput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            let output = Pipe()
-            process.standardOutput = output
-            let quota: ProviderQuota?
-            do {
-                try process.run()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                quota = process.terminationStatus == 0 ? (try? JSONDecoder().decode(ProviderQuota.self, from: data)) : nil
-            } catch { quota = nil }
-            DispatchQueue.main.async {
-                self?.querying = false
-                self?.agyQuota = quota ?? ProviderQuota(rows: [], capturedAt: nil, status: "无法读取额度")
-            }
-        }
     }
 }

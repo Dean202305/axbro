@@ -1,7 +1,7 @@
 # axbro
 
 主面板每秒检查运行中的受支持桌面应用，同一软件只显示一次。Codex 保留圆环，其他应用在下方逐项列出，超过五行可滚动。仅安装或仅运行命令行工具不会增加面板行数。Codex 未运行时菜单栏显示应用数。
-Claude 一行使用 Claude Code 的最近采样，标注时间，请确认桌面和 CLI 使用同一账号。Antigravity 需首次点击查询，本次看板运行期间每分钟刷新已选 CLI 的额度。无法读取的应用显示查看入口或说明。
+首次运行检测到支持的应用后会自动配置可用的额度组件。登录和订阅授权由服务商管理。
 
 <img src="Source/Assets/AxbroLogo.png" width="96" height="96" alt="axbro 标志">
 
@@ -24,9 +24,9 @@ Claude 一行使用 Claude Code 的最近采样，标注时间，请确认桌面
 在设置或状态栏右键菜单打开。检测已登记的桌面应用与常见 CLI，显示安装/运行状态。
 
 - Codex：实时显示账户实际额度窗口。
-- Claude Code：可通过 [官方 statusLine](https://code.claude.com/docs/en/statusline) 接入订阅窗口；需手动合并配置，首次正常响应后产生额度摘要。
-- Antigravity：安装并登录 `agy` 1.5.22+ 后，可用 [官方只读命令](https://antigravity.google/docs/cli/commands/usage/) 查询模型额度。
-- WorkBuddy、DeepSeek Harness 等提供官方查看途径。供应商、套餐或授权未确认时不会估算余额。
+- Claude Code 自动接入 [statusLine](https://code.claude.com/docs/en/statusline)，首次修改时备份已有设置到同目录的 settings.axbro-original.json，保留已有状态栏命令的输出。仅保存额度摘要和时间。需要 Claude Code 的正常会话返回额度，桌面账号可能不同。
+- Antigravity 自动查找 Google 签名的 agy，缺失时从官方清单下载到当前用户的 Library/Application Support/axbro/bin，验证 SHA-512 和 Google 签名。已授权时每分钟执行 [usage](https://antigravity.google/docs/cli/commands/usage/)，不修改系统 PATH。
+- DeepSeek Harness 自动检查当前进程已有的 DEEPSEEK_API_KEY，仅向 api.deepseek.com 查询官方 API 余额，不推断其他供应商额度。WorkBuddy 和圆桌会谈等没有接通的工具保留查看指引。
 
 ## 安装
 

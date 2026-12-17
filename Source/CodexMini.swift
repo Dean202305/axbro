@@ -379,22 +379,19 @@ struct RunningQuotaList: View {
 
     private func hint(_ tool: DetectedAI) -> String {
         switch tool.id {
-        case "claude": return "未接入 · 查看用量"
-        case "agy": return tool.cli == nil ? "未接入 · 查看指南" : (environment.querying ? "查询中…" : "查询模型额度")
+        case "claude", "agy", "deepseek": return environment.setup[tool.id] ?? "检测中…"
         case "workbuddy": return "查看积分指南"
-        case "deepseek", "roundtable", "opencode": return "查看供应商用量"
+        case "roundtable", "opencode": return "查看供应商用量"
         case "ollama": return "本地无配额"
         default: return "查看用量指南"
         }
     }
 
     private func row(_ tool: DetectedAI) -> some View {
-        let sample = tool.id == "claude" ? environment.claudeQuota : (tool.id == "agy" ? environment.agyQuota : nil)
+        let sample = environment.sample(tool.id)
         let values = sample?.rows.map { "\($0.label) \($0.remaining)" }.joined(separator: "  ·  ") ?? ""
         return Button {
-            if tool.id == "agy", let cli = tool.cli, values.isEmpty {
-                environment.queryAntigravity(cli)
-            } else { openDetails() }
+            openDetails()
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: tool.provider.symbol).frame(width: 15).foregroundColor(Palette.green)
@@ -694,7 +691,6 @@ struct SoundSelector: View {
 struct AIEnvironmentView: View {
     @ObservedObject var model: Telemetry
     @ObservedObject private var environment: AIEnvironment
-    @State private var copiedClaudeConfig = false
     let onDone: () -> Void
 
     init(model: Telemetry, onDone: @escaping () -> Void) {
@@ -766,22 +762,13 @@ struct AIEnvironmentView: View {
                     quotaRow(window.label, window.percent, window.resetDate, nil)
                 }
             } else { detail(model.snapshot.usageMessage.isEmpty ? "暂未收到 Codex 额度。" : model.snapshot.usageMessage) }
-        case "claude":
-            if let quota = environment.claudeQuota, !quota.rows.isEmpty {
+        case "claude", "agy", "deepseek":
+            if let quota = environment.sample(tool.id), !quota.rows.isEmpty {
                 quotaRows(quota)
-            } else { detail(tool.provider.guide) }
-            if tool.cli != nil {
-                Button(copiedClaudeConfig ? "已复制" : "复制 Claude Code 接入配置") {
-                    environment.copyClaudeStatusLine(); copiedClaudeConfig = true
-                }
-                detail("将 statusLine 合并到 Claude Code 设置。已有状态栏时请先保留原配置。")
+            } else {
+                detail(environment.setup[tool.id] ?? "等待自动检测")
             }
-        case "agy":
-            if let cli = tool.cli {
-                if let quota = environment.agyQuota { quotaRows(quota) }
-                Button(environment.querying ? "正在查询…" : "查询模型额度") { environment.queryAntigravity(cli) }
-                    .disabled(environment.querying)
-            } else { detail("\(tool.provider.guide) 安装 agy CLI 后可在此查询。") }
+            if tool.id == "deepseek" { detail("仅显示官方 API 账户余额，不代表其他供应商。") }
         default:
             detail(tool.provider.guide)
         }

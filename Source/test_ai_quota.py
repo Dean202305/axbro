@@ -60,5 +60,45 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(quota.agy_rows('Your plan was advertised at 100%'), [])
 
 
+class AutoTests(unittest.TestCase):
+    def test_preserves_existing_status_and_only_saves_quota(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, CLAUDE_CONFIG_DIR=tmp):
+            path = Path(tmp)/'settings.json'
+            original = {'other':1, 'statusLine':{'type':'command','command':"printf 'original'; cat",'padding':2}}
+            path.write_text(json.dumps(original))
+            quota.configure_claude()
+            data = json.loads(path.read_text())
+            self.assertEqual(data['other'],1)
+            self.assertEqual(data['statusLine']['padding'],2)
+            self.assertEqual(json.loads((Path(tmp)/'settings.axbro-original.json').read_text()),original)
+            quota.configure_claude()
+            self.assertEqual(json.loads(path.read_text()),data)
+            payload = b'{"rate_limits":{"five_hour":{"used_percentage":7}}}'
+            self.assertEqual(subprocess.check_output(['/bin/sh','-c',data['statusLine']['command']],input=payload), b'original'+payload)
+            saved = Path(tmp)/'Library/Application Support/axbro/claude-quota.json'
+            self.assertEqual(json.loads(saved.read_text())['rows'][0]['remaining'],'93%')
+
+    def test_invalid_settings_untouched(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,CLAUDE_CONFIG_DIR=tmp):
+            path = Path(tmp)/'settings.json'
+            path.write_text('{')
+            self.assertEqual(quota.auto('claude')['rows'],[])
+            self.assertEqual(path.read_text(),'{')
+
+    def test_deepseek_missing_key(self):
+        with patch.dict(quota.os.environ,{},clear=True):
+            self.assertEqual(quota.auto('deepseek')['rows'],[])
+
+    def test_deepseek_balance(self):
+        with patch.dict(quota.os.environ,DEEPSEEK_API_KEY='test'), patch('http.client.HTTPSConnection') as client:
+            res = client.return_value.getresponse.return_value
+            res.status = 200
+            res.read.return_value = b'{"balance_infos":[{"currency":"CNY","total_balance":"12.50"}]}'
+            self.assertEqual(quota.auto('deepseek')['rows'],[{'label':'API CNY','remaining':'12.50'}])
+            client.assert_called_once_with('api.deepseek.com',timeout=12)
+
+
 if __name__ == '__main__':
     unittest.main()
