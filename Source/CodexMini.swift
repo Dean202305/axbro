@@ -283,8 +283,13 @@ struct QuotaRing: View {
     let caption: String
     var emphasis: Double = 1
     var lineWidth: CGFloat = 6
+    var reading: String? = nil
+    var percentage: Double? = nil
+    var balance = false
+    private var amount: String { reading ?? window?.percent ?? "—%" }
+    private var remaining: Double? { percentage ?? window?.remaining }
     private var tint: Color {
-        guard !stale, let remaining = window?.remaining else { return Palette.secondary }
+        guard !stale, let remaining = remaining else { return Palette.secondary }
         if remaining < 5 { return .red }
         if remaining < 20 { return Palette.amber }
         return Palette.green
@@ -293,20 +298,26 @@ struct QuotaRing: View {
         VStack(spacing: 2) {
             ZStack {
                 Circle().stroke(.white.opacity(0.10), lineWidth: lineWidth)
-                Circle().trim(from: 0, to: (window?.remaining ?? 0) / 100)
-                    .stroke(tint.opacity(emphasis), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text(window?.percent ?? "—%")
-                    .font(.system(size: 25, weight: .semibold, design: .rounded)).monospacedDigit()
+                if balance {
+                    // An absolute balance has no denominator. Dashes denote a value, not 100%.
+                    Circle().stroke(stale ? Palette.secondary.opacity(0.55) : Palette.green.opacity(0.85),
+                                    style: StrokeStyle(lineWidth:lineWidth, dash:[7,4]))
+                } else if let remaining = remaining, remaining > 0 {
+                    Circle().trim(from: 0, to: remaining / 100)
+                        .stroke(tint.opacity(emphasis), style: StrokeStyle(lineWidth:lineWidth, lineCap:.round))
+                        .rotationEffect(.degrees(-90))
+                }
+                Text(amount)
+                    .font(.system(size: balance ? 18 : 25, weight:.semibold, design:.rounded)).monospacedDigit()
                     .foregroundColor(stale ? Palette.secondary : .white)
-                    .lineLimit(1).minimumScaleFactor(0.75).frame(width: min(56, 78 - 2 * lineWidth - 6))
+                    .lineLimit(1).minimumScaleFactor(balance ? 0.48 : 0.75).frame(width:min(56,78 - 2 * lineWidth - 6))
             }.padding(lineWidth / 2).frame(width: 78, height: 78)
             Text(caption).font(.system(size: 10, weight: .medium)).foregroundColor(Palette.secondary)
                 .lineLimit(1).minimumScaleFactor(0.75).frame(height: 12)
-        }.frame(width: 82)
+        }.frame(width: reading == nil ? 82 : 118)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(caption)
-        .accessibilityValue((window?.percent ?? "暂无数据") + (stale ? "，上次读取数据" : ""))
+        .accessibilityValue((reading ?? window?.percent ?? "暂无数据") + (stale ? "，上次读取数据" : ""))
     }
 }
 
@@ -372,57 +383,83 @@ struct PanelBackdrop: View {
     }
 }
 
-struct RunningQuotaList: View {
+struct RunningQuotaGrid: View {
     @ObservedObject var environment: AIEnvironment
     let openDetails: () -> Void
-    private var tools: [DetectedAI] { environment.active.filter { $0.id != "codex" } }
 
-    private func hint(_ tool: DetectedAI) -> String {
-        switch tool.id {
-        case "claude", "agy", "deepseek", "workbuddy": return environment.setup[tool.id] ?? "检测中…"
-        case "roundtable", "opencode": return "查看供应商用量"
-        case "ollama": return "本地无配额"
-        default: return "查看用量指南"
+    private struct Meter: Identifiable {
+        let tool: DetectedAI
+        let sample: ProviderQuota?
+        let index: Int
+        var id: String { "\(tool.id)-\(index)" }
+        var row: ProviderQuota.Row? { sample?.rows.isEmpty == false ? sample?.rows[index] : nil }
+        var percent: Double? {
+            guard let value = row?.remaining, value.hasSuffix("%"),
+                  let n = Double(value.dropLast()), (0...100).contains(n) else { return nil }
+            return n
         }
     }
 
-    private func row(_ tool: DetectedAI) -> some View {
-        let sample = environment.sample(tool.id)
-        let values = sample?.rows.map { "\($0.label) \($0.remaining)" }.joined(separator: "  ·  ") ?? ""
-        return Button {
-            openDetails()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: tool.provider.symbol).frame(width: 15).foregroundColor(Palette.green)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 3) {
-                        Text(tool.provider.name).fontWeight(.semibold)
-                        Spacer(minLength: 0)
-                        if let stamp = sample?.capturedAt, stamp > 0, stamp < 1e11 {
-                            Text((environment.needsAccess ? "待授权 · " : "采样 ") + Date(timeIntervalSince1970: stamp).formatted(.dateTime.hour().minute()))
-                                .font(.system(size: 9)).foregroundColor(Palette.secondary)
-                        } else if sample?.status == nil {
-                            Text(hint(tool)).font(.system(size: 10)).foregroundColor(Palette.secondary)
-                        }
-                    }
-                    if !values.isEmpty {
-                        Text(tool.id == "workbuddy" ? "积分余额 " + (sample?.rows.first?.remaining ?? "—") : (tool.id == "deepseek" ? "" : "剩余 ") + values).monospacedDigit().foregroundColor(Palette.secondary)
-                    } else if let status = sample?.status {
-                        Text(status).font(.system(size: 9)).foregroundColor(Palette.amber)
-                    }
-                }
-                Image(systemName: "chevron.right").font(.system(size: 8)).foregroundColor(Palette.secondary)
-            }.font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
-                .frame(height: 40).contentShape(Rectangle())
-                .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 1) }
-        }.buttonStyle(.plain).help(values.isEmpty ? tool.provider.guide : values)
+    private var meters: [Meter] {
+        environment.active.filter { $0.id != "codex" }.flatMap { tool -> [Meter] in
+            let sample = environment.sample(tool.id)
+            return (0..<max(1, sample?.rows.count ?? 0)).map { Meter(tool:tool, sample:sample, index:$0) }
+        }
+    }
+
+    private func cell(_ meter: Meter) -> some View {
+        let tool = meter.tool
+        let row = meter.row
+        let isFree = meter.sample?.status?.hasPrefix("Free") == true
+        let amount = row?.remaining ?? (isFree ? "Free" : "—")
+        let stamp = meter.sample?.capturedAt.map { Date(timeIntervalSince1970:$0).formatted(.dateTime.hour().minute()) }
+        let label = row?.label ?? (isFree ? "未提供比例" : hint(tool))
+        let note = [label, stamp].compactMap { $0 }.joined(separator:" · ")
+        let stale = row == nil || environment.needsAccess
+        return Button(action:openDetails) {
+            VStack(spacing: 3) {
+                QuotaRing(window:nil, stale:stale, caption:tool.provider.name,
+                          lineWidth:meter.index == 0 ? 8 : 6, reading:amount,
+                          percentage:meter.percent, balance:row != nil && meter.percent == nil)
+                Text(note).font(.system(size:9)).foregroundColor(Palette.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.76).frame(height:12)
+            }.frame(width:118, height:112).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+         .accessibilityLabel("\(tool.provider.name)，\(label)，\(amount)，\(stamp ?? "")")
+         .help("\(tool.provider.name) · \(note) · \(amount)\n" + (meter.sample?.status ?? tool.provider.guide))
+    }
+
+    private func hint(_ tool: DetectedAI) -> String {
+        switch tool.id {
+        case "roundtable","opencode": return "按供应商计量"
+        case "ollama": return "本地无配额"
+        default: return environment.setup[tool.id] ?? "暂未提供"
+        }
     }
 
     @ViewBuilder var body: some View {
-        let list = VStack(spacing: 0) { ForEach(tools) { row($0) } }
-        if tools.count > 5 {
-            ScrollView { list }.frame(height: 200)
-        } else { list }
+        let items = meters
+        if !items.isEmpty {
+            let rows = (items.count + 1) / 2
+            let grid = VStack(spacing: 8) {
+                ForEach(0..<rows, id: \.self) { i in
+                    HStack(spacing: 6) {
+                        cell(items[i*2])
+                        if i*2+1 < items.count { cell(items[i*2+1]) }
+                    }.frame(width:242)
+                }
+            }
+            Rectangle().fill(Palette.line).frame(height:1).padding(.bottom,8)
+            if environment.needsAccess && items.contains(where: { $0.sample != nil }) {
+                Button("上次采样 · 等待辅助功能授权",action:openDetails)
+                    .buttonStyle(.plain).font(.system(size:9)).foregroundColor(Palette.amber)
+                    .frame(maxWidth:.infinity).padding(.bottom,5)
+            }
+            Group {
+                if rows > 3 { ScrollView { grid }.frame(height:352) }
+                else { grid }
+            }.frame(maxWidth:.infinity).padding(.bottom,8)
+        }
     }
 }
 
@@ -619,7 +656,7 @@ struct Dashboard: View {
             } else if environment.active.isEmpty {
                 Text("暂无运行中的 AI 应用").font(.system(size: 11)).padding(.vertical, 10)
             }
-            RunningQuotaList(environment: environment) { model.showEnvironment?() }
+            RunningQuotaGrid(environment: environment) { model.showEnvironment?() }
             HStack(spacing: 4) {
                 Image(systemName: model.weatherEnabled ? "location.fill" : "location.slash").font(.system(size: 9)).foregroundColor(Palette.secondary)
                 Text(weatherTitle).font(.system(size: 10.5, weight: .medium))
@@ -1043,7 +1080,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { self?.presentSoundSelector(event) }
         }
         panel = window
-        runningObserver = model.aiEnvironment.$tools.map { $0.filter(\.running).map(\.id) }
+        runningObserver = model.aiEnvironment.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .map { [weak self] _ -> [String] in
+                guard let env = self?.model.aiEnvironment else { return [] }
+                return env.active.map { "\($0.id)-\(env.sample($0.id)?.rows.count ?? -1)-\(env.needsAccess)" }
+            }
             .removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.resizePanel()
                 self?.updateStatus()
