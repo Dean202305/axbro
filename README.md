@@ -2,7 +2,7 @@
 
 <img src="Source/Assets/AxbroLogo.png" width="96" height="96" alt="axbro 标志">
 
-仅支持 Codex 的 macOS 菜单栏实时用量看板。
+以 Codex 实时用量为主的 macOS 菜单栏看板，内置本机 AI 工具与额度检查。
 
 - 菜单栏采用与应用 logo 同源的 a 形余量标志＋剩余百分比，固定占位、适配深浅色和高亮；悬停或点击展开，每 5 秒刷新。
 - 标志颜色随余量由 100% 的绿色经过黄色平滑过渡到 0% 的红色；未知显示 —%，过期数据使用中性色和点标记。
@@ -15,6 +15,15 @@
 - 白天保留原始比例天气素材，夜间晴天显示月亮；所有页面共享天气底色与毛玻璃。
 - 设置旁的 ChatGPT 标志菜单可打开或退出 Codex。
 - 随 Codex 启动和退出；仅使用安装者自己的本机数据。
+
+## AI 工具与额度
+
+在设置或状态栏右键菜单打开。检测已登记的桌面应用与常见 CLI，显示安装/运行状态。
+
+- Codex：实时显示账户实际额度窗口。
+- Claude Code：可通过 [官方 statusLine](https://code.claude.com/docs/en/statusline) 接入订阅窗口；需手动合并配置，首次正常响应后产生额度摘要。
+- Antigravity：安装并登录 `agy` 1.5.22+ 后，可用 [官方只读命令](https://antigravity.google/docs/cli/commands/usage/) 查询模型额度。
+- WorkBuddy、DeepSeek Harness 等提供官方查看途径。供应商、套餐或授权未确认时不会估算余额。
 
 ## 安装
 
@@ -37,6 +46,7 @@
 
 ```sh
 python3 Source/test_monitor.py
+python3 Source/test_ai_quota.py
 python3 Source/test-local-isolation.py
 xcrun swiftc -parse-as-library Source/Weather.swift Source/test_weather.swift -o /tmp/axbro-weather-tests -framework AppKit -framework SwiftUI -framework CoreLocation
 /tmp/axbro-weather-tests

@@ -39,6 +39,7 @@ enum SystemSoundLibrary {
 
 final class Telemetry: ObservableObject {
     let weather = WeatherController()
+    let aiEnvironment = AIEnvironment()
     @Published var snapshot = Snapshot.initial
     @Published var now = Date()
     private var bridge: Process?
@@ -86,6 +87,7 @@ final class Telemetry: ObservableObject {
     var onUpdate: (() -> Void)?
 
     func start() {
+        aiEnvironment.scan()
         if weatherEnabled && !CommandLine.arguments.contains("--smoke-test") { weather.start() }
         if let data = UserDefaults.standard.data(forKey: "soundReminderHistory"),
            let history = try? JSONDecoder().decode(ReminderHistory.self, from: data) {
@@ -586,18 +588,147 @@ struct SoundSelector: View {
     }
 }
 
+struct AIEnvironmentView: View {
+    @ObservedObject var model: Telemetry
+    @ObservedObject private var environment: AIEnvironment
+    @State private var copiedClaudeConfig = false
+    let onDone: () -> Void
+
+    init(model: Telemetry, onDone: @escaping () -> Void) {
+        self.model = model; self.environment = model.aiEnvironment; self.onDone = onDone
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("AI 工具与额度").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button("返回设置", action: onDone)
+            }
+            HStack {
+                Text(environment.checkedAt == nil ? "正在检查本机…" : "识别到 \(environment.tools.count) 个工具")
+                    .foregroundColor(Palette.secondary)
+                Spacer()
+                Button {
+                    environment.scan()
+                    model.refresh()
+                } label: { Label("重新检查", systemImage: "arrow.clockwise") }
+            }
+            if environment.tools.isEmpty {
+                Text("未找到可识别的 AI 桌面应用或命令行工具。").foregroundColor(Palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(environment.tools) { tool in toolCard(tool) }
+                    }.padding(.trailing, 8)
+                }.frame(height: 342)
+            }
+            Text("只显示实际账户数据。未接入的工具可跳转查看，额度与积分不混算。")
+                .font(.system(size: 9)).foregroundColor(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+        }.font(.system(size: 11)).padding(12).frame(width: 270)
+            .onAppear { environment.scan() }
+            .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in environment.reloadClaude() }
+    }
+
+    private func toolCard(_ tool: DetectedAI) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: tool.provider.symbol).frame(width: 14).foregroundColor(Palette.green).accessibilityHidden(true)
+                Text(tool.provider.name).fontWeight(.semibold).lineLimit(1)
+                Spacer(minLength: 2)
+                Text(tool.presence).font(.system(size: 9)).foregroundColor(Palette.secondary).lineLimit(1)
+            }
+            quotaContent(tool)
+            HStack {
+                if let link = tool.provider.link, let url = URL(string: link) {
+                    Link(tool.provider.linkLabel, destination: url)
+                }
+                Spacer(minLength: 2)
+                if let app = tool.app {
+                    Button("打开应用") { NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) }
+                        .accessibilityLabel("打开 \(tool.provider.name)")
+                }
+            }.font(.system(size: 10)).foregroundColor(Palette.secondary)
+        }.padding(8).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private func quotaContent(_ tool: DetectedAI) -> some View {
+        switch tool.id {
+        case "codex":
+            if let usage = model.snapshot.usage, !usage.windows.isEmpty {
+                Text("\(usage.planTitle) · \(model.snapshot.usageState == "live" ? "实时额度" : "上次数据")")
+                    .font(.system(size: 9)).foregroundColor(Palette.secondary)
+                ForEach(Array(usage.windows.enumerated()), id: \.offset) { _, window in
+                    quotaRow(window.label, window.percent, window.resetDate, nil)
+                }
+            } else { detail(model.snapshot.usageMessage.isEmpty ? "暂未收到 Codex 额度。" : model.snapshot.usageMessage) }
+        case "claude":
+            if let quota = environment.claudeQuota, !quota.rows.isEmpty {
+                quotaRows(quota)
+            } else { detail(tool.provider.guide) }
+            if tool.cli != nil {
+                Button(copiedClaudeConfig ? "已复制" : "复制 Claude Code 接入配置") {
+                    environment.copyClaudeStatusLine(); copiedClaudeConfig = true
+                }
+                detail("将 statusLine 合并到 Claude Code 设置。已有状态栏时请先保留原配置。")
+            }
+        case "agy":
+            if let cli = tool.cli {
+                if let quota = environment.agyQuota { quotaRows(quota) }
+                Button(environment.querying ? "正在查询…" : "查询模型额度") { environment.queryAntigravity(cli) }
+                    .disabled(environment.querying)
+            } else { detail("\(tool.provider.guide) 安装 agy CLI 后可在此查询。") }
+        default:
+            detail(tool.provider.guide)
+        }
+    }
+
+    private func detail(_ value: String) -> some View {
+        Text(value).font(.system(size: 10)).foregroundColor(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func quotaRows(_ result: ProviderQuota) -> some View {
+        if let status = result.status { detail(status) }
+        if let stamp = result.capturedAt, stamp.isFinite, stamp > 0, stamp < 1e11 {
+            let date = Date(timeIntervalSince1970: stamp)
+            detail("采样于 \(date.formatted(.dateTime.month().day().hour().minute()))")
+        }
+        ForEach(Array(result.rows.enumerated()), id: \.offset) { _, row in
+            let date = row.resetEpoch.flatMap { $0.isFinite && $0 > 0 && $0 < 1e11 ? Date(timeIntervalSince1970: $0) : nil }
+            quotaRow(row.label, row.remaining, date, row.resetText)
+        }
+    }
+
+    private func quotaRow(_ label: String, _ amount: String, _ date: Date?, _ reset: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(label).lineLimit(2).foregroundColor(Palette.secondary)
+                Spacer(minLength: 4)
+                Text(amount).lineLimit(1).monospacedDigit().fontWeight(.semibold)
+            }
+            if let date = date { detail("重置 \(date.formatted(.dateTime.month().day().hour().minute()))") }
+            else if let reset = reset { detail("重置 \(reset)") }
+        }.font(.system(size: 10))
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: Telemetry
     @ObservedObject private var weather: WeatherController
     @State private var showingAbout = false
+    @State private var showingEnvironment: Bool
     @State private var soundSelection: ReminderEvent?
     let onDone: () -> Void
-    init(model: Telemetry, onDone: @escaping () -> Void) {
+    init(model: Telemetry, startsWithEnvironment: Bool = false, onDone: @escaping () -> Void) {
         self.model = model; self.weather = model.weather; self.onDone = onDone
+        self._showingEnvironment = State(initialValue: startsWithEnvironment)
     }
     var body: some View {
         Group {
-            if showingAbout {
+            if showingEnvironment {
+                AIEnvironmentView(model: model, onDone: { showingEnvironment = false })
+            } else if showingAbout {
                 AboutView(model: model, onDone: { showingAbout = false }, embedded: true)
             } else if let event = soundSelection {
                 SoundSelector(model: model, event: event, onDone: { soundSelection = nil }, doneTitle: "返回设置", embedded: true)
@@ -608,6 +739,14 @@ struct SettingsView: View {
                         Spacer()
                         Button("完成", action: onDone).buttonStyle(.borderless)
                     }
+                    Button { showingEnvironment = true } label: {
+                        HStack {
+                            Label("AI 工具与额度", systemImage: "list.bullet.rectangle")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 10))
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    Divider()
                     Group {
                         Toggle("声音提醒", isOn: $model.soundEnabled).toggleStyle(.switch)
                         soundRow("低用量提示音", name: model.lowUsageSound, event: .lowUsage)
@@ -705,7 +844,7 @@ struct AboutView: View {
                 Text(model.codexRunning ? "Codex 已运行" : "Codex 未运行").font(.system(size: 10))
             }
             Divider()
-            aboutText("本机监测", "仅支持 Codex，每 5 秒刷新用量与任务状态，随 Codex 启动和退出。")
+            aboutText("本机监测", "Codex 额度与任务每 5 秒刷新，随 Codex 启停。其他工具的安装与额度状态见「AI 工具与额度」。")
             aboutText("声音提醒", "剩余用量低于 5%、当前额度窗口重置时提醒。点击系统提示音即可播放并保存。")
             aboutText("任务统计", "仅统计当前用户本机日志，等待输入可能计入。运行不代表持续消耗；不含云端、其他设备及内部子代理。")
             aboutText("数据与环境", "仅使用安装者本机数据，不附带他人账号或聊天记录。需要已登录的 Codex 与 Python 3。")
@@ -913,7 +1052,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         makeCodexMenu().popUp(positioning: nil, at: point, in: view)
     }
 
-    private func presentSettings() {
+    private func presentSettings(showEnvironment: Bool = false) {
         if !isTesting { NSApplication.shared.activate(ignoringOtherApps: true) }
         if settingsPopover?.isShown == true { settingsPopover?.performClose(nil); return }
         showPanel(pinned: true)
@@ -922,7 +1061,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let popover = NSPopover()
         popover.behavior = .transient
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentViewController = NSHostingController(rootView: SettingsView(model: model, onDone: { [weak self] in
+        popover.contentViewController = NSHostingController(rootView: SettingsView(model: model, startsWithEnvironment: showEnvironment, onDone: { [weak self] in
             self?.settingsPopover?.performClose(nil)
         }))
         settingsPopover = popover
@@ -1045,6 +1184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let button = statusItem?.button else { return }
             let menu = NSMenu()
             menu.addItem(withTitle: "打开 Codex", action: #selector(openMainApp), keyEquivalent: "")
+            menu.addItem(withTitle: "AI 工具与额度…", action: #selector(openAIEnvironment), keyEquivalent: "")
             menu.addItem(withTitle: "刷新", action: #selector(refreshData), keyEquivalent: "r")
             menu.addItem(.separator())
             menu.addItem(withTitle: "退出 axbro", action: #selector(quit), keyEquivalent: "q")
@@ -1056,6 +1196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if panel?.isVisible == true && isPinned { hidePanel() }
         else { showPanel(pinned: true) }
     }
+    @objc func openAIEnvironment() { presentSettings(showEnvironment: true) }
     @objc func openMainApp() { openCodex() }
     @objc func closeMainApp() { model.closeCodexApplication() }
     @objc func refreshData() { model.refresh() }
@@ -1149,7 +1290,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 model.weather.place = "天气演示"
             }
             let soundPreview = CommandLine.arguments.contains("--sound-preview")
-            let content = soundPreview
+            let content = CommandLine.arguments.contains("--environment-preview")
+                ? AnyView(SettingsView(model: model, startsWithEnvironment: true, onDone: {}))
+                : soundPreview
                 ? AnyView(SoundSelector(model: model, event: CommandLine.arguments.contains("--reset-sound") ? .resetDue : .lowUsage, onDone: {}, doneTitle: "返回设置"))
                 : CommandLine.arguments.contains("--about-preview")
                 ? AnyView(AboutView(model: model, onDone: {}))

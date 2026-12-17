@@ -10,7 +10,7 @@ cp Runtime/CodexMiniLifecycle "$PACKAGE/Runtime/CodexMiniLifecycle"
 cp 设置随Codex启动.command "$PACKAGE/安装.command"
 cp 取消随Codex启动.command "$PACKAGE/取消自动关联.command"
 cat > "$PACKAGE/安装说明.txt" <<'TXT'
-axbro 1.19.0 — 仅支持 Codex，macOS 13+，Intel 与 Apple 芯片通用版
+axbro 1.20.0 — AI 工具与额度看板，macOS 13+，Intel 与 Apple 芯片通用版
 
 双击“安装.command”，安装到当前用户 Applications，启用随 Codex 启动与退出。
 读取额度需要本机已登录的 Codex，以及 Python 3（Homebrew 或 Command Line Tools）。
@@ -20,7 +20,7 @@ axbro 1.19.0 — 仅支持 Codex，macOS 13+，Intel 与 Apple 芯片通用版
 支持菜单栏悬停/点击、固定桌面并记住位置、系统提示音、天气与透明度设置。
 主面板采用对齐的双环余量仪表，保留时间日期、任务状态、城市温度和重置信息。
 ChatGPT 标志旁的菜单可打开或退出 Codex；各页面共享背景。
-工具状态与数据说明见设置 → 关于。只监测 Codex，无其他工具识别、计费或切换。
+设置 → AI 工具与额度：识别本机应用及常见 CLI，显示 Codex 用量，并提供其他工具的额度接入或查看入口。
 
 安装包不含制作者账号、凭据、用量、聊天、偏好、日志或定位缓存。
 首次运行读取安装者当前系统用户的数据，不发起模型任务或兑换重置。
@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 root=Path(sys.argv[1]); allowed={'安装.command','取消自动关联.command','安装说明.txt',
 'Runtime/CodexMiniLifecycle','axbro.app/Contents/Info.plist',
-'axbro.app/Contents/MacOS/axbro','axbro.app/Contents/Resources/monitor.py',
+'axbro.app/Contents/MacOS/axbro','axbro.app/Contents/Resources/monitor.py','axbro.app/Contents/Resources/ai_quota.py',
 'axbro.app/Contents/Resources/WeatherReference.png','axbro.app/Contents/Resources/AppIcon.icns',
 'axbro.app/Contents/_CodeSignature/CodeResources',
 'axbro.app/Contents/Resources/ChatGPTMark.png','axbro.app/Contents/Resources/ChatGPTMark@2x.png'}
@@ -45,7 +45,7 @@ for path in root.rglob('*'):
         data=path.read_bytes()
         assert b'/Users/dean/' not in data
         assert b'sk-' not in data and b'access_token' not in data
-print('Package whitelist and personal-path checks passed (12 files).')
+print('Package whitelist and personal-path checks passed (13 files).')
 PY
 /usr/bin/ditto -c -k --norsrc --noextattr --keepParent "$PACKAGE" axbro-安装包.zip
 echo "已生成：$PWD/axbro-安装包.zip"
