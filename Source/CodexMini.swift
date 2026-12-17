@@ -40,6 +40,18 @@ enum SystemSoundLibrary {
 final class Telemetry: ObservableObject {
     let weather = WeatherController()
     let aiEnvironment = AIEnvironment()
+    @Published var crewVisible = CommandLine.arguments.contains("--render-preview")
+    private var balanceAlarm = BalanceAlarm()
+    @Published var limits: Limits = {
+        guard let data = UserDefaults.standard.data(forKey:"crewLimits"),
+              let saved = try? JSONDecoder().decode(Limits.self,from:data), saved.valid else { return Limits() }
+        return saved
+    }() {
+        didSet {
+            balanceAlarm = BalanceAlarm()
+            UserDefaults.standard.set(try? JSONEncoder().encode(limits),forKey:"crewLimits")
+        }
+    }
     @Published var snapshot = Snapshot.initial
     @Published var now = Date()
     private var bridge: Process?
@@ -88,6 +100,11 @@ final class Telemetry: ObservableObject {
     var onUpdate: (() -> Void)?
 
     func start() {
+        aiEnvironment.onBalance = { [weak self] id,value in
+            guard let self = self, id == "workbuddy" || id == "deepseek" else { return }
+            let e = self.limits.energy(id:id,value:value)
+            if self.balanceAlarm.observe(id,energy:e) { self.deliverReminders([.lowUsage]) }
+        }
         aiEnvironment.scan()
         codexRunning = aiEnvironment.active.contains { $0.id == "codex" }
         var ticks = 0
@@ -276,51 +293,6 @@ private enum Palette {
     static let line = Color.white.opacity(0.12)
 }
 
-/// Equal-size remaining-quota instruments; a missing window has no colored arc.
-struct QuotaRing: View {
-    let window: QuotaWindow?
-    let stale: Bool
-    let caption: String
-    var emphasis: Double = 1
-    var lineWidth: CGFloat = 6
-    var reading: String? = nil
-    var percentage: Double? = nil
-    var balance = false
-    private var amount: String { reading ?? window?.percent ?? "—%" }
-    private var remaining: Double? { percentage ?? window?.remaining }
-    private var tint: Color {
-        guard !stale, let remaining = remaining else { return Palette.secondary }
-        if remaining < 5 { return .red }
-        if remaining < 20 { return Palette.amber }
-        return Palette.green
-    }
-    var body: some View {
-        VStack(spacing: 2) {
-            ZStack {
-                Circle().stroke(.white.opacity(0.10), lineWidth: lineWidth)
-                if balance {
-                    // An absolute balance has no denominator. Dashes denote a value, not 100%.
-                    Circle().stroke(stale ? Palette.secondary.opacity(0.55) : Palette.green.opacity(0.85),
-                                    style: StrokeStyle(lineWidth:lineWidth, dash:[7,4]))
-                } else if let remaining = remaining, remaining > 0 {
-                    Circle().trim(from: 0, to: remaining / 100)
-                        .stroke(tint.opacity(emphasis), style: StrokeStyle(lineWidth:lineWidth, lineCap:.round))
-                        .rotationEffect(.degrees(-90))
-                }
-                Text(amount)
-                    .font(.system(size: balance ? 18 : 25, weight:.semibold, design:.rounded)).monospacedDigit()
-                    .foregroundColor(stale ? Palette.secondary : .white)
-                    .lineLimit(1).minimumScaleFactor(balance ? 0.48 : 0.75).frame(width:min(56,78 - 2 * lineWidth - 6))
-            }.padding(lineWidth / 2).frame(width: 78, height: 78)
-            Text(caption).font(.system(size: 10, weight: .medium)).foregroundColor(Palette.secondary)
-                .lineLimit(1).minimumScaleFactor(0.75).frame(height: 12)
-        }.frame(width: reading == nil ? 82 : 118)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(caption)
-        .accessibilityValue((reading ?? window?.percent ?? "暂无数据") + (stale ? "，上次读取数据" : ""))
-    }
-}
-
 struct HeaderDragHandle: NSViewRepresentable {
     let enabled: Bool
     final class DragView: NSView {
@@ -383,86 +355,6 @@ struct PanelBackdrop: View {
     }
 }
 
-struct RunningQuotaGrid: View {
-    @ObservedObject var environment: AIEnvironment
-    let openDetails: () -> Void
-
-    private struct Meter: Identifiable {
-        let tool: DetectedAI
-        let sample: ProviderQuota?
-        let index: Int
-        var id: String { "\(tool.id)-\(index)" }
-        var row: ProviderQuota.Row? { sample?.rows.isEmpty == false ? sample?.rows[index] : nil }
-        var percent: Double? {
-            guard let value = row?.remaining, value.hasSuffix("%"),
-                  let n = Double(value.dropLast()), (0...100).contains(n) else { return nil }
-            return n
-        }
-    }
-
-    private var meters: [Meter] {
-        environment.active.filter { $0.id != "codex" }.flatMap { tool -> [Meter] in
-            let sample = environment.sample(tool.id)
-            return (0..<max(1, sample?.rows.count ?? 0)).map { Meter(tool:tool, sample:sample, index:$0) }
-        }
-    }
-
-    private func cell(_ meter: Meter) -> some View {
-        let tool = meter.tool
-        let row = meter.row
-        let isFree = meter.sample?.status?.hasPrefix("Free") == true
-        let amount = row?.remaining ?? (isFree ? "Free" : "—")
-        let stamp = meter.sample?.capturedAt.map { Date(timeIntervalSince1970:$0).formatted(.dateTime.hour().minute()) }
-        let label = row?.label ?? (isFree ? "未提供比例" : hint(tool))
-        let note = [label, stamp].compactMap { $0 }.joined(separator:" · ")
-        let stale = row == nil || environment.needsAccess
-        return Button(action:openDetails) {
-            VStack(spacing: 3) {
-                QuotaRing(window:nil, stale:stale, caption:tool.provider.name,
-                          lineWidth:meter.index == 0 ? 8 : 6, reading:amount,
-                          percentage:meter.percent, balance:row != nil && meter.percent == nil)
-                Text(note).font(.system(size:9)).foregroundColor(Palette.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.76).frame(height:12)
-            }.frame(width:118, height:112).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-         .accessibilityLabel("\(tool.provider.name)，\(label)，\(amount)，\(stamp ?? "")")
-         .help("\(tool.provider.name) · \(note) · \(amount)\n" + (meter.sample?.status ?? tool.provider.guide))
-    }
-
-    private func hint(_ tool: DetectedAI) -> String {
-        switch tool.id {
-        case "roundtable","opencode": return "按供应商计量"
-        case "ollama": return "本地无配额"
-        default: return environment.setup[tool.id] ?? "暂未提供"
-        }
-    }
-
-    @ViewBuilder var body: some View {
-        let items = meters
-        if !items.isEmpty {
-            let rows = (items.count + 1) / 2
-            let grid = VStack(spacing: 8) {
-                ForEach(0..<rows, id: \.self) { i in
-                    HStack(spacing: 6) {
-                        cell(items[i*2])
-                        if i*2+1 < items.count { cell(items[i*2+1]) }
-                    }.frame(width:242)
-                }
-            }
-            Rectangle().fill(Palette.line).frame(height:1).padding(.bottom,8)
-            if environment.needsAccess && items.contains(where: { $0.sample != nil }) {
-                Button("上次采样 · 等待辅助功能授权",action:openDetails)
-                    .buttonStyle(.plain).font(.system(size:9)).foregroundColor(Palette.amber)
-                    .frame(maxWidth:.infinity).padding(.bottom,5)
-            }
-            Group {
-                if rows > 3 { ScrollView { grid }.frame(height:352) }
-                else { grid }
-            }.frame(maxWidth:.infinity).padding(.bottom,8)
-        }
-    }
-}
-
 struct Dashboard: View {
     @ObservedObject private var environment: AIEnvironment
     private var multi: Bool { environment.active.count > 1 }
@@ -500,48 +392,6 @@ struct Dashboard: View {
         return elapsed < 5 ? "刚刚更新" : "\(elapsed) 秒前更新"
     }
 
-    @ViewBuilder private var codexContent: some View {
-            HStack(alignment: .top, spacing: 19) {
-                QuotaRing(window: snapshot.usage?.mainWindow, stale: stale, caption: primaryCaption, lineWidth: 8)
-                if let other = snapshot.usage?.otherWindow {
-                    QuotaRing(window: other, stale: stale, caption: other.label, emphasis: 0.82, lineWidth: 6)
-                } else {
-                    VStack(spacing: 6) {
-                        Text(snapshot.usage?.planTitle ?? "连接中").font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(Palette.green).lineLimit(1).minimumScaleFactor(0.7)
-                        Text(snapshot.usage?.mainWindow.map { "已用 \(Int($0.usedPercent.rounded()))%" } ?? "等待额度")
-                            .font(.system(size: 10)).foregroundColor(Palette.secondary)
-                        Text("当前套餐").font(.system(size: 9)).foregroundColor(Palette.secondary)
-                    }.frame(width: 82, height: 78).help("套餐由 Codex 实时返回：" + (snapshot.usage?.plan ?? "未知"))
-                }
-                weatherColumn
-            }.frame(height: 92).padding(.bottom, 4)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("距重置").foregroundColor(Palette.secondary)
-                Text(countdown).fontWeight(.semibold).monospacedDigit()
-                Spacer(minLength: 4)
-                Text("可重置").foregroundColor(Palette.secondary)
-                Text(snapshot.usage?.resetCount.map { "\($0) 次" } ?? "—").fontWeight(.semibold).monospacedDigit()
-            }.font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.8).frame(height: 20)
-            Rectangle().fill(Palette.line).frame(height: 1).padding(.vertical, 5)
-            VStack(spacing: 4) {
-                resetRow("下次重置", snapshot.usage?.mainWindow)
-                if let other = snapshot.usage?.otherWindow {
-                    resetRow(other.windowDurationMins == 10080 ? "每周重置" : "其他额度重置", other)
-                } else {
-                    HStack { Text("计量周期").foregroundColor(Palette.secondary); Spacer(); Text(snapshot.usage?.mainWindow?.period ?? "未提供") }
-                        .font(.system(size: 10)).frame(height: 12)
-                }
-            }.padding(.bottom, 8)
-            if !snapshot.usageMessage.isEmpty {
-                Text(snapshot.usageMessage).font(.system(size: 10)).foregroundColor(Palette.amber)
-                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
-            } else if snapshot.usage?.allowed == false {
-                Text("当前账户暂不可使用常规额度")
-                    .font(.system(size: 10)).foregroundColor(Palette.amber).padding(.bottom, 6)
-            }
-    }
-
     private var currentDate: String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -568,33 +418,6 @@ struct Dashboard: View {
         image.isTemplate = true
         return image
     }()
-    private var primaryCaption: String {
-        snapshot.usage?.mainWindow?.label.replacingOccurrences(of: "用量", with: "") ?? "额度待同步"
-    }
-    private var weatherColumn: some View {
-        let presentation = weather.reading?.presentation(at: model.now) ?? WeatherPresentation.make(code: nil, isDay: true)
-        return VStack(spacing: 2) {
-            Group {
-                if model.weatherEnabled {
-                    OutlineWeatherIcon(presentation: presentation).frame(width: 36, height: 36)
-                } else {
-                    Image(systemName: "cloud.slash").font(.system(size: 23)).foregroundColor(Palette.secondary)
-                }
-            }.frame(width: 44, height: 78)
-            Text(model.weatherEnabled ? presentation.label : "天气关闭")
-                .font(.system(size: 10, weight: .medium)).foregroundColor(Palette.secondary)
-                .lineLimit(1).minimumScaleFactor(0.8).frame(height: 12)
-        }.frame(width: 44).help(weatherDetail)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(model.weatherEnabled ? "\(presentation.label)，\(presentation.isDay ? "白天" : "夜间")" : "天气已关闭")
-    }
-    private func resetRow(_ label: String, _ window: QuotaWindow?) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label).foregroundColor(Palette.secondary)
-            Spacer()
-            Text(resetTime(window)).monospacedDigit()
-        }.font(.system(size: 10)).frame(height: 12)
-    }
     private var taskBadge: some View {
         HStack(spacing: 4) {
             if let count = snapshot.tasks.count {
@@ -644,38 +467,51 @@ struct Dashboard: View {
                  .accessibilityLabel(model.desktopFloating ? "返回菜单栏" : "固定到桌面")
             }.frame(height: 22).padding(.bottom, 6)
 
-            if model.codexRunning {
-                if multi {
-                    HStack {
-                        Text("Codex").fontWeight(.semibold)
-                        Spacer()
-                        Text(updated).foregroundColor(Palette.secondary)
-                    }.font(.system(size: 10)).padding(.bottom, 5)
-                }
-                codexContent
-            } else if environment.active.isEmpty {
-                Text("暂无运行中的 AI 应用").font(.system(size: 11)).padding(.vertical, 10)
+            if environment.active.isEmpty && !model.codexRunning {
+                Text("暂无运行中的 AI 应用").font(.system(size:11)).padding(.vertical,12)
+            } else {
+                CrewStrip(members:model.crew, visible:model.crewVisible)
+                    .frame(width:model.crewWidth-24,height:158)
             }
-            RunningQuotaGrid(environment: environment) { model.showEnvironment?() }
-            HStack(spacing: 4) {
-                Image(systemName: model.weatherEnabled ? "location.fill" : "location.slash").font(.system(size: 9)).foregroundColor(Palette.secondary)
-                Text(weatherTitle).font(.system(size: 10.5, weight: .medium))
-                    .lineLimit(1).minimumScaleFactor(0.8).help(weatherDetail)
-                Spacer(minLength: 4)
-                if model.codexRunning && !multi {
-                Circle().fill(stale ? Palette.amber : Palette.green).frame(width: 4, height: 4).accessibilityHidden(true)
-                Text(updated).font(.system(size: 9)).foregroundColor(Palette.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.8).help(snapshot.usageMessage.isEmpty ? updated : snapshot.usageMessage)
-                } else {
-                    Text("\(environment.active.count) 个应用运行中").font(.system(size: 9)).foregroundColor(Palette.secondary)
+            if model.codexRunning {
+                HStack(spacing:5) {
+                    Text("Codex").fontWeight(.medium)
+                    Text(snapshot.usage?.planTitle ?? "连接中").foregroundColor(Palette.green)
+                    Spacer(minLength:1)
+                    Text("距重置").foregroundColor(Palette.secondary)
+                    Text(countdown).fontWeight(.semibold).monospacedDigit()
+                    Spacer(minLength:1)
+                    Text("可重置 " + (snapshot.usage?.resetCount.map { "\($0) 次" } ?? "—"))
+                }.font(.system(size:10.5)).lineLimit(1).minimumScaleFactor(0.8)
+                 .padding(.horizontal,8).frame(height:24).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:7))
+                 .help("下次重置 " + resetTime(snapshot.usage?.mainWindow))
+                if !snapshot.usageMessage.isEmpty || snapshot.usage?.allowed == false {
+                    Text(snapshot.usageMessage.isEmpty ? "常规额度暂不可用" : snapshot.usageMessage)
+                        .font(.system(size:10)).foregroundColor(Palette.amber).fixedSize(horizontal:false,vertical:true)
                 }
+            }
+            HStack(spacing:4) {
+                if model.weatherEnabled {
+                    let presentation = weather.reading?.presentation(at:model.now) ?? WeatherPresentation.make(code:nil,isDay:true)
+                    OutlineWeatherIcon(presentation:presentation).frame(width:19,height:19)
+                    Text(weatherTitle+" "+presentation.label).font(.system(size:10)).lineLimit(1).minimumScaleFactor(0.75).help(weatherDetail)
+                }
+                Spacer(minLength:2)
+                if multi && model.codexRunning {
+                    Text("重置 " + resetTime(snapshot.usage?.mainWindow)).font(.system(size:10)).foregroundColor(Palette.secondary)
+                    Spacer(minLength:2)
+                }
+                Button { model.showEnvironment?() } label: {
+                    Text(environment.needsAccess && environment.active.contains(where:{$0.id != "codex"}) ? "桌面采样待授权" : (model.codexRunning ? updated : "工具与额度"))
+                    .font(.system(size:9.5)).lineLimit(1).foregroundColor(Palette.secondary)
+                }.buttonStyle(.plain).help("查看各应用额度、重置时间和采样状态")
                 Button { model.refresh() } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 11)).frame(width: 19, height: 18)
                 }.buttonStyle(.borderless).accessibilityLabel("刷新用量与任务状态").keyboardShortcut("r", modifiers: .command)
-            }.frame(height: 18)
+            }.frame(height: 20).padding(.top,5)
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
-        .frame(width: 270).frame(minHeight: model.codexRunning ? 227 : 0)
+        .frame(width:model.crewWidth)
         .foregroundColor(.white)
         .background { PanelBackdrop(model: model) }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -849,6 +685,7 @@ struct AIEnvironmentView: View {
 struct SettingsView: View {
     @ObservedObject var model: Telemetry
     @ObservedObject private var weather: WeatherController
+    @State private var showingLimits = false
     @State private var showingAbout = false
     @State private var showingEnvironment: Bool
     @State private var soundSelection: ReminderEvent?
@@ -859,7 +696,9 @@ struct SettingsView: View {
     }
     var body: some View {
         Group {
-            if showingEnvironment {
+            if showingLimits {
+                LimitEditor(model:model,back:{ showingLimits = false })
+            } else if showingEnvironment {
                 AIEnvironmentView(model: model, onDone: { showingEnvironment = false })
             } else if showingAbout {
                 AboutView(model: model, onDone: { showingAbout = false }, embedded: true)
@@ -881,6 +720,10 @@ struct SettingsView: View {
                     }.buttonStyle(.plain)
                     Divider()
                     Group {
+                        Button { showingLimits = true } label: {
+                            HStack { Label("最低提醒额度",systemImage:"bell.badge"); Spacer(); Image(systemName:"chevron.right") }
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
                         Toggle("声音提醒", isOn: $model.soundEnabled).toggleStyle(.switch)
                         soundRow("低用量提示音", name: model.lowUsageSound, event: .lowUsage)
                         soundRow("重置提示音", name: model.resetSound, event: .resetDue)
@@ -1172,6 +1015,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showPanel(pinned: Bool) {
+        model.crewVisible = true
         if model.desktopFloating { panel?.orderFrontRegardless(); return }
         hoverDelay?.invalidate()
         dismissDelay?.invalidate()
@@ -1267,6 +1111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let origin = storedPlacement()?.origin(size: panel.frame.size, screens: NSScreen.screens.map(\.visibleFrame)) {
             panel.setFrameOrigin(origin)
         }
+        model.crewVisible = true
         panel.orderFrontRegardless()
         restoringPlacement = false
         saveDesktopPlacement()
@@ -1301,6 +1146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         dismissDelay?.invalidate()
         hoverWatch?.invalidate()
         isPinned = false
+        model.crewVisible = false
         panel?.orderOut(nil)
     }
 
@@ -1413,7 +1259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.settingsPopover?.performClose(nil)
             self.soundPopover?.performClose(nil)
             panel.cancelOperation(nil)
-            self.writeSmokeResult(["passed": hovered && pinned && floating && survivesOutside && retainsPosition && restored && soundListOpened && settingsOpened && settingsStaysOpen && !panel.isVisible && size.width == 270 && (self.model.aiEnvironment.active.count > 1 ? size.height > 227 : size.height == 227) && clockTicks && menuWired && statusIconVisible,
+            self.writeSmokeResult(["passed": hovered && pinned && floating && survivesOutside && retainsPosition && restored && soundListOpened && settingsOpened && settingsStaysOpen && !panel.isVisible && abs(size.width-self.model.crewWidth)<1 && (220...300).contains(size.height) && clockTicks && menuWired && statusIconVisible,
                                    "hoverExpanded": hovered, "clickPinned": pinned,
                                    "desktopFloating": floating, "survivesOutsideClick": survivesOutside,
                                    "positionSurvivesRefresh": retainsPosition, "restoredToMenuBar": restored,

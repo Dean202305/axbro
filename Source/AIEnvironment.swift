@@ -18,7 +18,6 @@ struct AIProvider: Identifiable {
         AIProvider(id: "agy", name: "Antigravity", bundles: ["com.google.antigravity"], cli: "agy", symbol: "triangle", guide: "在应用设置 → Models 查看模型额度。", link: "https://antigravity.google/docs/cli/commands/usage/", linkLabel: "查询说明"),
         AIProvider(id: "workbuddy", name: "WorkBuddy", bundles: ["com.tencent.workbuddy.mac"], cli: nil, symbol: "briefcase", guide: "读取本机账户菜单中的积分余额。", link: "https://wb.tencentbuddy.com/docs/workbuddy/Usage", linkLabel: "查看指南"),
         AIProvider(id: "deepseek", name: "DeepSeek Harness", bundles: ["ai.deepseek.dsh.desktop"], cli: "dsh", symbol: "point.3.connected.trianglepath.dotted", guide: "额度取决于实际模型供应商。仅 DeepSeek 官方 API 账户在开放平台查看余额。", link: "https://platform.deepseek.com/usage", linkLabel: "DeepSeek API 用量"),
-        AIProvider(id: "roundtable", name: "圆桌会谈", bundles: ["local.fourfold.app"], cli: nil, symbol: "person.3", guide: "多供应商客户端，请到实际使用的供应商查看额度。", link: nil, linkLabel: ""),
         AIProvider(id: "cursor", name: "Cursor", bundles: ["com.todesktop.230313mzl4w4u92"], cli: "cursor-agent", symbol: "cursorarrow", guide: "请在自己的 Cursor 账户查看用量。", link: "https://cursor.com/dashboard", linkLabel: "账户用量"),
         AIProvider(id: "gemini", name: "Gemini CLI", bundles: [], cli: "gemini", symbol: "sparkle", guide: "在已登录的交互界面用 /stats model 查看。", link: "https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/commands.md", linkLabel: "查询说明"),
         AIProvider(id: "copilot", name: "GitHub Copilot", bundles: [], cli: "copilot", symbol: "chevron.left.forwardslash.chevron.right", guide: "请从 IDE 的 Copilot 状态入口或 GitHub 账户查看。", link: "https://docs.github.com/en/copilot", linkLabel: "查看指南"),
@@ -57,6 +56,28 @@ final class AIEnvironment: ObservableObject {
     @Published private(set) var checkedAt: Date?
     @Published private(set) var setup = [String:String]()
     @Published private var desktop = [String:DesktopReading]()
+    @Published private(set) var tasks = [String:Bool]()
+    var onBalance: ((String,String) -> Void)?
+    private var checkingTasks = false
+    private func checkTasks() {
+        guard !checkingTasks, !needsAccess, !CommandLine.arguments.contains("--render-preview") else { return }
+        let targets = active.filter { ["workbuddy","agy","claude","deepseek"].contains($0.id) }
+        guard !targets.isEmpty else { return }
+        checkingTasks = true
+        queue.async { [weak self] in
+            var found = [String:Bool]()
+            for tool in targets {
+                guard let bundle = tool.provider.bundles.first,
+                      let app = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first else { continue }
+                found[tool.id] = DesktopQuota(app).taskState(tool.id)
+            }
+            let result = found
+            DispatchQueue.main.async {
+                self?.checkingTasks = false
+                if self?.tasks != result { self?.tasks = result }
+            }
+        }
+    }
     private var nextCheck = [String:Date]()
     private var busy = Set<String>()
     private let queue = DispatchQueue(label: "axbro.desktop.usage", qos: .utility)
@@ -99,7 +120,10 @@ final class AIEnvironment: ObservableObject {
                 guard let self = self else { return }
                 self.busy.remove(id)
                 guard !app.isTerminated else { return }
-                if let value = value { self.desktop[id] = value }
+                if let value = value {
+                    self.desktop[id] = value
+                    if let pair = value.values.first, pair.count == 2 { self.onBalance?(id,pair[1]) }
+                }
                 self.setup[id] = value?.note ?? (value == nil ? "等待客户端返回额度" : "已读取")
                 let delay: Double = value == nil ? 60 : (id == "claude" ? 600 : id == "deepseek" ? 15 : 120)
                 self.nextCheck[id] = Date().addingTimeInterval(delay)
@@ -122,6 +146,7 @@ final class AIEnvironment: ObservableObject {
     }
 
     func refreshSamples(force: Bool = false) {
+        checkTasks()
         for tool in active { automatic(tool, force: force) }
     }
 
@@ -147,6 +172,8 @@ final class AIEnvironment: ObservableObject {
         }
         checkedAt = Date()
         let runningIDs = Set(active.map(\.id))
+        tasks = tasks.filter { runningIDs.contains($0.key) }
+        checkTasks()
         desktop = desktop.filter { runningIDs.contains($0.key) }
         nextCheck = nextCheck.filter { runningIDs.contains($0.key) }
         for tool in active { automatic(tool) }

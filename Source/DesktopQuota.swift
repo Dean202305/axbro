@@ -167,6 +167,29 @@ final class DesktopQuota {
         }
         return nil
     }
+    // Only inspect visible composer buttons. A running process alone is not a task.
+    static func task(_ labels: Set<String>, id:String) -> Bool? {
+        let stop: Set<String> = ["停止生成","停止响应","停止回复","停止任务","停止运行","中止生成","停止输出","Stop generating","Stop response","Stop generation","Stop streaming","Stop agent","Stop Agent","Cancel generation","Cancel response"]
+        if !labels.isDisjoint(with:stop) { return true }
+        let ready: Set<String> = ["发送","发送消息","Send","Send message","Send Message","Send prompt","Submit prompt"]
+        if !labels.isDisjoint(with:ready) { return false }
+        if id == "agy" && labels.contains("Start Voice mode") && labels.contains("Record voice memo") { return false }
+        if id == "claude" && labels.contains("使用语音模式") && labels.contains("语音输入") { return false }
+        return nil
+    }
+    func taskState(_ id: String) -> Bool? {
+        guard AXIsProcessTrusted(), !app.isTerminated else { return nil }
+        AXUIElementSetAttributeValue(root,"AXManualAccessibility" as CFString,kCFBooleanTrue)
+        // Electron populates accessibility labels asynchronously.
+        Thread.sleep(forTimeInterval:0.25)
+        var labels = Set<String>()
+        for item in window() where role(item) == "AXButton" {
+            let title = text(item)
+            let label = title.isEmpty ? (get(item,"AXHelp") as? String ?? "") : title
+            if !label.isEmpty && label.count <= 32 { labels.insert(label) }
+        }
+        return Self.task(labels,id:id)
+    }
     func read(_ id: String) -> DesktopReading? {
         guard AXIsProcessTrusted(), !app.isTerminated else { return nil }
         AXUIElementSetAttributeValue(root,"AXManualAccessibility" as CFString,kCFBooleanTrue)

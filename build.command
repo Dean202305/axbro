@@ -6,7 +6,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mkdir -p Runtime .build
 ./Source/make-app-icon.command
 for ARCH in x86_64 arm64; do
-    xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/CodexMini.swift Source/AIEnvironment.swift Source/DesktopQuota.swift Source/QuotaModel.swift Source/StatusQuotaIndicator.swift Source/ReminderPolicy.swift Source/FloatingPlacement.swift Source/Weather.swift -o ".build/CodexMini-$ARCH" -framework AppKit -framework SwiftUI -framework CoreLocation
+    xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/CodexMini.swift Source/Energy.swift Source/Crew.swift Source/AIEnvironment.swift Source/DesktopQuota.swift Source/QuotaModel.swift Source/StatusQuotaIndicator.swift Source/ReminderPolicy.swift Source/FloatingPlacement.swift Source/Weather.swift -o ".build/CodexMini-$ARCH" -framework AppKit -framework WebKit -framework SwiftUI -framework CoreLocation
     xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/Lifecycle.swift Source/AIEnvironment.swift Source/DesktopQuota.swift -o ".build/Lifecycle-$ARCH" -framework AppKit
  done
 lipo -create .build/CodexMini-x86_64 .build/CodexMini-arm64 -output "$APP/Contents/MacOS/axbro"
@@ -14,6 +14,7 @@ lipo -create .build/Lifecycle-x86_64 .build/Lifecycle-arm64 -output Runtime/Code
 codesign --force --sign - Runtime/CodexMiniLifecycle
 cp Source/Assets/WeatherReference.png "$APP/Contents/Resources/WeatherReference.png"
 cp Source/Assets/ChatGPTMark*.png "$APP/Contents/Resources/"
+cp Source/Crew.html "$APP/Contents/Resources/"
 cp Source/ai_quota.py "$APP/Contents/Resources/ai_quota.py"
 cp Source/monitor.py "$APP/Contents/Resources/monitor.py"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -24,8 +25,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.dean.CodexMini</string>
 <key>CFBundleName</key><string>axbro</string>
 <key>CFBundleDisplayName</key><string>axbro</string>
-<key>CFBundleVersion</key><string>37</string>
-<key>CFBundleShortVersionString</key><string>1.24.0</string>
+<key>CFBundleVersion</key><string>38</string>
+<key>CFBundleShortVersionString</key><string>1.25.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
