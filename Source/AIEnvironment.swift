@@ -14,9 +14,9 @@ struct AIProvider: Identifiable {
 
     static let catalog = [
         AIProvider(id: "codex", name: "Codex", bundles: ["com.openai.codex"], cli: "codex", symbol: "terminal", guide: "读取已登录 Codex 的实际额度窗口。", link: "https://chatgpt.com/codex/settings/usage", linkLabel: "账户用量"),
-        AIProvider(id: "claude", name: "Claude", bundles: ["com.anthropic.claudefordesktop"], cli: "claude", symbol: "asterisk.circle", guide: "订阅可在设置 → 用量查看。Claude Code 可接入状态栏数据。", link: "https://claude.ai/settings/usage", linkLabel: "账户用量"),
+        AIProvider(id: "claude", name: "Claude", bundles: ["com.anthropic.claudefordesktop"], cli: "claude", symbol: "asterisk.circle", guide: "读取桌面端套餐与用量。", link: "https://claude.ai/settings/usage", linkLabel: "账户用量"),
         AIProvider(id: "agy", name: "Antigravity", bundles: ["com.google.antigravity"], cli: "agy", symbol: "triangle", guide: "在应用设置 → Models 查看模型额度。", link: "https://antigravity.google/docs/cli/commands/usage/", linkLabel: "查询说明"),
-        AIProvider(id: "workbuddy", name: "WorkBuddy", bundles: ["com.tencent.workbuddy.mac"], cli: nil, symbol: "briefcase", guide: "登录官网后，在个人中心 → 套餐与用量查看积分。", link: "https://wb.tencentbuddy.com/docs/workbuddy/Usage", linkLabel: "查看指南"),
+        AIProvider(id: "workbuddy", name: "WorkBuddy", bundles: ["com.tencent.workbuddy.mac"], cli: nil, symbol: "briefcase", guide: "读取本机账户菜单中的积分余额。", link: "https://wb.tencentbuddy.com/docs/workbuddy/Usage", linkLabel: "查看指南"),
         AIProvider(id: "deepseek", name: "DeepSeek Harness", bundles: ["ai.deepseek.dsh.desktop"], cli: "dsh", symbol: "point.3.connected.trianglepath.dotted", guide: "额度取决于实际模型供应商。仅 DeepSeek 官方 API 账户在开放平台查看余额。", link: "https://platform.deepseek.com/usage", linkLabel: "DeepSeek API 用量"),
         AIProvider(id: "roundtable", name: "圆桌会谈", bundles: ["local.fourfold.app"], cli: nil, symbol: "person.3", guide: "多供应商客户端，请到实际使用的供应商查看额度。", link: nil, linkLabel: ""),
         AIProvider(id: "cursor", name: "Cursor", bundles: ["com.todesktop.230313mzl4w4u92"], cli: "cursor-agent", symbol: "cursorarrow", guide: "请在自己的 Cursor 账户查看用量。", link: "https://cursor.com/dashboard", linkLabel: "账户用量"),
@@ -55,68 +55,65 @@ struct ProviderQuota: Decodable {
 final class AIEnvironment: ObservableObject {
     @Published private(set) var tools: [DetectedAI] = []
     @Published private(set) var checkedAt: Date?
-    @Published private(set) var claudeQuota: ProviderQuota?
-    @Published private(set) var agyQuota: ProviderQuota?
-
+    @Published private(set) var setup = [String:String]()
+    @Published private var desktop = [String:DesktopReading]()
+    private var nextCheck = [String:Date]()
+    private var busy = Set<String>()
+    private let queue = DispatchQueue(label: "axbro.desktop.usage", qos: .utility)
     private let home = FileManager.default.homeDirectoryForCurrentUser
-    static var python: String? {
-        ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/Library/Developer/CommandLineTools/usr/bin/python3",
-         "/Applications/Xcode.app/Contents/Developer/usr/bin/python3"].first(where: FileManager.default.isExecutableFile(atPath:))
-    }
-
     var active: [DetectedAI] { tools.filter(\.running) }
     private var lastRunning = Set<String>()
-    @Published private(set) var setup = [String: String]()
-    @Published private(set) var deepseekQuota: ProviderQuota?
-    private var nextCheck = [String: Date]()
-    private var busy = Set<String>()
+    private var didCheckAccess: Bool?
+    var needsAccess: Bool { !AXIsProcessTrusted() }
 
     private func automatic(_ tool: DetectedAI, force: Bool = false) {
         let id = tool.id
-        guard ["claude", "agy", "deepseek"].contains(id),
-              !CommandLine.arguments.contains("--render-preview"),
-              !CommandLine.arguments.contains("--smoke-test"),
-              !busy.contains(id), force || Date() >= nextCheck[id, default: .distantPast] else { return }
-        guard let python = Self.python, let script = Bundle.main.url(forResource: "ai_quota", withExtension: "py") else {
-            setup[id] = "缺少 Python 或额度组件"
+        guard ["workbuddy","agy","claude","deepseek"].contains(id), tool.running,
+              let bundle = tool.provider.bundles.first,
+              let app = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first else { return }
+        if desktop[id]?.pid != app.processIdentifier {
+            desktop[id] = DesktopReading.cached(id, app:app)
+        }
+        if CommandLine.arguments.contains("--render-preview") || CommandLine.arguments.contains("--smoke-test") { return }
+        let trusted = AXIsProcessTrusted()
+        if didCheckAccess != trusted {
+            didCheckAccess = trusted
+            UserDefaults.standard.set(trusted, forKey:"desktopQuotaAccess")
+            if !trusted && !UserDefaults.standard.bool(forKey:"requestedDesktopQuotaAccess") {
+                UserDefaults.standard.set(true, forKey:"requestedDesktopQuotaAccess")
+                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+                _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+            }
+        }
+        guard trusted else {
+            if setup[id] != "等待辅助功能授权" { setup[id] = "等待辅助功能授权" }
             return
         }
+        guard !busy.contains(id), force || Date() >= nextCheck[id,default:.distantPast] else { return }
         busy.insert(id)
-        if setup[id] == nil { setup[id] = "正在自动接入…" }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: python)
-            process.arguments = ["-I", script.path, "auto", id]
-            process.standardInput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            let output = Pipe()
-            process.standardOutput = output
-            var quota: ProviderQuota?
-            do {
-                try process.run()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                if process.terminationStatus == 0 { quota = try? JSONDecoder().decode(ProviderQuota.self, from: data) }
-            } catch {}
-            let result = quota ?? ProviderQuota(rows: [], capturedAt: nil, status: "自动接入失败，稍后重试")
+        setup[id] = "读取桌面额度…"
+        queue.async { [weak self] in
+            let value = DesktopQuota(app).read(id)
+            if let value = value, !app.isTerminated { try? value.save(id) }
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.busy.remove(id)
-                self.nextCheck[id] = Date().addingTimeInterval(id == "claude" ? 600 : 60)
-                self.setup[id] = result.status ?? "已接入"
-                if id == "agy" { self.agyQuota = result }
-                if id == "deepseek" { self.deepseekQuota = result }
+                guard !app.isTerminated else { return }
+                if let value = value { self.desktop[id] = value }
+                self.setup[id] = value?.note ?? (value == nil ? "等待客户端返回额度" : "已读取")
+                let delay: Double = value == nil ? 60 : (id == "claude" ? 600 : id == "deepseek" ? 15 : 120)
+                self.nextCheck[id] = Date().addingTimeInterval(delay)
             }
         }
     }
 
     func sample(_ id: String) -> ProviderQuota? {
-        switch id {
-        case "claude": return claudeQuota
-        case "agy": return agyQuota
-        case "deepseek": return deepseekQuota
-        default: return nil
+        guard let value = desktop[id], Date().timeIntervalSince1970 - value.timestamp < 3600 else { return nil }
+        let rows = value.values.compactMap { pair -> ProviderQuota.Row? in
+            guard pair.count == 2 else { return nil }
+            return .init(label:pair[0], remaining:pair[1], resetEpoch:nil, resetText:nil)
         }
+        return ProviderQuota(rows: rows, capturedAt:value.timestamp, status:value.note)
     }
 
     func checkRunning() {
@@ -125,7 +122,6 @@ final class AIEnvironment: ObservableObject {
     }
 
     func refreshSamples(force: Bool = false) {
-        if active.contains(where: { $0.id == "claude" }) { reloadClaude() }
         for tool in active { automatic(tool, force: force) }
     }
 
@@ -150,14 +146,9 @@ final class AIEnvironment: ObservableObject {
             return DetectedAI(provider: provider, app: app, cli: cli, running: active != nil)
         }
         checkedAt = Date()
-        for tool in tools where tool.running || nextCheck[tool.id] == nil { automatic(tool) }
-        reloadClaude()
-    }
-
-    func reloadClaude() {
-        let url = home.appendingPathComponent("Library/Application Support/axbro/claude-quota.json")
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16_384,
-              let data = try? Data(contentsOf: url) else { claudeQuota = nil; return }
-        claudeQuota = try? JSONDecoder().decode(ProviderQuota.self, from: data)
+        let runningIDs = Set(active.map(\.id))
+        desktop = desktop.filter { runningIDs.contains($0.key) }
+        nextCheck = nextCheck.filter { runningIDs.contains($0.key) }
+        for tool in active { automatic(tool) }
     }
 }

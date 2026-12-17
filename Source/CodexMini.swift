@@ -379,8 +379,7 @@ struct RunningQuotaList: View {
 
     private func hint(_ tool: DetectedAI) -> String {
         switch tool.id {
-        case "claude", "agy", "deepseek": return environment.setup[tool.id] ?? "检测中…"
-        case "workbuddy": return "查看积分指南"
+        case "claude", "agy", "deepseek", "workbuddy": return environment.setup[tool.id] ?? "检测中…"
         case "roundtable", "opencode": return "查看供应商用量"
         case "ollama": return "本地无配额"
         default: return "查看用量指南"
@@ -400,14 +399,14 @@ struct RunningQuotaList: View {
                         Text(tool.provider.name).fontWeight(.semibold)
                         Spacer(minLength: 0)
                         if let stamp = sample?.capturedAt, stamp > 0, stamp < 1e11 {
-                            Text("采样 " + Date(timeIntervalSince1970: stamp).formatted(.dateTime.month().day().hour().minute()))
+                            Text((environment.needsAccess ? "待授权 · " : "采样 ") + Date(timeIntervalSince1970: stamp).formatted(.dateTime.hour().minute()))
                                 .font(.system(size: 9)).foregroundColor(Palette.secondary)
                         } else if sample?.status == nil {
                             Text(hint(tool)).font(.system(size: 10)).foregroundColor(Palette.secondary)
                         }
                     }
                     if !values.isEmpty {
-                        Text("剩余 " + values).monospacedDigit().foregroundColor(Palette.secondary)
+                        Text(tool.id == "workbuddy" ? "积分余额 " + (sample?.rows.first?.remaining ?? "—") : (tool.id == "deepseek" ? "" : "剩余 ") + values).monospacedDigit().foregroundColor(Palette.secondary)
                     } else if let status = sample?.status {
                         Text(status).font(.system(size: 9)).foregroundColor(Palette.amber)
                     }
@@ -727,7 +726,7 @@ struct AIEnvironmentView: View {
                 .font(.system(size: 9)).foregroundColor(Palette.secondary).fixedSize(horizontal: false, vertical: true)
         }.font(.system(size: 11)).padding(12).frame(width: 270)
             .onAppear { environment.scan() }
-            .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in environment.reloadClaude() }
+
     }
 
     private func toolCard(_ tool: DetectedAI) -> some View {
@@ -762,13 +761,20 @@ struct AIEnvironmentView: View {
                     quotaRow(window.label, window.percent, window.resetDate, nil)
                 }
             } else { detail(model.snapshot.usageMessage.isEmpty ? "暂未收到 Codex 额度。" : model.snapshot.usageMessage) }
-        case "claude", "agy", "deepseek":
-            if let quota = environment.sample(tool.id), !quota.rows.isEmpty {
+        case "claude", "agy", "deepseek", "workbuddy":
+            if let quota = environment.sample(tool.id) {
                 quotaRows(quota)
             } else {
-                detail(environment.setup[tool.id] ?? "等待自动检测")
+                detail(tool.running ? (environment.setup[tool.id] ?? "等待自动检测") : "应用未运行")
             }
-            if tool.id == "deepseek" { detail("仅显示官方 API 账户余额，不代表其他供应商。") }
+            if tool.running && environment.needsAccess {
+                Button("允许 axbro 读取桌面额度…") {
+                    if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                detail("需 macOS 辅助功能权限，授权后自动刷新。")
+            }
         default:
             detail(tool.provider.guide)
         }
@@ -1400,6 +1406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 model.weather.reading = response.reading(now: Date().timeIntervalSince1970)
                 model.weather.place = "天气演示"
             }
+            if CommandLine.arguments.contains("--desktop-preview") { model.aiEnvironment.scan() }
             model.codexRunning = true
             let soundPreview = CommandLine.arguments.contains("--sound-preview")
             let content = CommandLine.arguments.contains("--environment-preview")

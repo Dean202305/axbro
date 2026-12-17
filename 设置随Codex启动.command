@@ -24,7 +24,7 @@ fi
 if [[ -x Runtime/CodexMiniLifecycle ]]; then
     cp Runtime/CodexMiniLifecycle "$SUPPORT_DIR/CodexMiniLifecycle.new"
 else
-    xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx13.0" Source/Lifecycle.swift Source/AIEnvironment.swift -o "$SUPPORT_DIR/CodexMiniLifecycle.new" -framework AppKit
+    xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx13.0" Source/Lifecycle.swift Source/AIEnvironment.swift Source/DesktopQuota.swift -o "$SUPPORT_DIR/CodexMiniLifecycle.new" -framework AppKit
 fi
 codesign --force --sign - "$SUPPORT_DIR/CodexMiniLifecycle.new"
 mv "$SUPPORT_DIR/CodexMiniLifecycle.new" "$SUPPORT_DIR/CodexMiniLifecycle"

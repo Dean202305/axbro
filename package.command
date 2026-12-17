@@ -10,7 +10,7 @@ cp Runtime/CodexMiniLifecycle "$PACKAGE/Runtime/CodexMiniLifecycle"
 cp 设置随Codex启动.command "$PACKAGE/安装.command"
 cp 取消随Codex启动.command "$PACKAGE/取消自动关联.command"
 cat > "$PACKAGE/安装说明.txt" <<'TXT'
-axbro 1.22.0 — AI 工具与额度看板，macOS 13+，Intel 与 Apple 芯片通用版
+axbro 1.23.0 — AI 工具与额度看板，macOS 13+，Intel 与 Apple 芯片通用版
 
 双击“安装.command”，安装到当前用户 Applications，随支持的 AI 桌面应用启动，全部退出后关闭。
 读取额度需要本机已登录的 Codex，以及 Python 3（Homebrew 或 Command Line Tools）。
@@ -20,8 +20,8 @@ axbro 1.22.0 — AI 工具与额度看板，macOS 13+，Intel 与 Apple 芯片�
 支持菜单栏悬停/点击、固定桌面并记住位置、系统提示音、天气与透明度设置。
 主面板采用对齐的双环余量仪表，保留时间日期、任务状态、城市温度和重置信息。
 ChatGPT 标志旁的菜单可打开或退出 Codex；各页面共享背景。
-首次运行自动配置 Claude Code 状态栏（备份旧设置）、安装校验过的 Google agy，并按现有授权查询额度。
-DeepSeek 仅使用已有环境变量查询官方 API 余额。WorkBuddy 和圆桌会谈保留指引。
+通过 macOS 辅助功能读取已登录桌面端的积分与余额。需系统允许，可在后台短暂打开账户菜单或设置页。
+仅显示实际提供的数据。第三方应用变更界面或无法读取时，保留带时间的本次会话采样，最长一小时。
 
 安装包不含制作者账号、凭据、用量、聊天、偏好、日志或定位缓存。
 首次运行读取安装者当前系统用户的数据，不发起模型任务或兑换重置。
