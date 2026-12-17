@@ -7,15 +7,15 @@ func argument(_ key: String) -> String? {
 }
 
 final class LifecycleWatcher {
-    private let codexID: String
+    private let watchedIDs: Set<String>
     private let miniID: String
     private let miniURL: URL
     private var wasRunning: Bool?
     private var observers: [NSObjectProtocol] = []
     private var poll: Timer?
 
-    init(codexID: String, miniID: String, miniURL: URL) {
-        self.codexID = codexID
+    init(codexID: String?, miniID: String, miniURL: URL) {
+        watchedIDs = Set(codexID.map { [$0] } ?? AIProvider.catalog.flatMap(\.bundles))
         self.miniID = miniID
         self.miniURL = miniURL
     }
@@ -41,12 +41,16 @@ final class LifecycleWatcher {
         fflush(stdout)
     }
 
+    private var anyRunning: Bool {
+        NSWorkspace.shared.runningApplications.contains { !$0.isTerminated && watchedIDs.contains($0.bundleIdentifier ?? "") }
+    }
+
     private func reconcile() {
-        let codexRunning = !running(codexID).isEmpty
-        guard wasRunning != codexRunning else { return }
-        wasRunning = codexRunning
-        if codexRunning {
-            guard running(miniID).isEmpty else { report("codex-running: mini-already-running"); return }
+        let hasApps = anyRunning
+        guard wasRunning != hasApps else { return }
+        wasRunning = hasApps
+        if hasApps {
+            guard running(miniID).isEmpty else { report("ai-running: mini-already-running"); return }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
             NSWorkspace.shared.openApplication(at: miniURL, configuration: config) { [weak self] app, error in
@@ -55,18 +59,18 @@ final class LifecycleWatcher {
                     if error != nil || app == nil {
                         self.wasRunning = nil // Retry on the next fallback pass.
                         self.report("mini-launch-failed")
-                    } else if self.running(self.codexID).isEmpty {
-                        app?.terminate() // Codex may have quit while launching the mini app.
-                        self.report("mini-closed: codex-exited-during-launch")
+                    } else if !self.anyRunning {
+                        app?.terminate() // The last app may have quit while launching the mini app.
+                        self.report("mini-closed: ai-exited-during-launch")
                     } else {
-                        self.report("mini-started-with-codex")
+                        self.report("mini-started-with-ai")
                     }
                 }
             }
         } else {
             let applications = running(miniID)
             for app in applications { app.terminate() }
-            report(applications.isEmpty ? "codex-not-running: mini-not-running" : "mini-closed-with-codexs")
+            report(applications.isEmpty ? "ai-not-running: mini-not-running" : "mini-closed-with-last-app")
         }
     }
 }
@@ -74,7 +78,7 @@ final class LifecycleWatcher {
 @main struct LifecycleApplication {
     static func main() {
         let defaultApp = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/axbro.app")
-        let watcher = LifecycleWatcher(codexID: argument("--codex-bundle-id") ?? "com.openai.codex",
+        let watcher = LifecycleWatcher(codexID: argument("--codex-bundle-id"),
                                        miniID: argument("--mini-bundle-id") ?? "local.dean.CodexMini",
                                        miniURL: URL(fileURLWithPath: argument("--mini-app") ?? defaultApp.path))
         NSApplication.shared.setActivationPolicy(.prohibited)

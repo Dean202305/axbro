@@ -65,9 +65,26 @@ final class AIEnvironment: ObservableObject {
          "/Applications/Xcode.app/Contents/Developer/usr/bin/python3"].first(where: FileManager.default.isExecutableFile(atPath:))
     }
 
+    var active: [DetectedAI] { tools.filter(\.running) }
+    private var lastRunning = Set<String>()
+    private var lastQuery = Date.distantPast
+    private var selectedCLI: URL?
+
+    func checkRunning() {
+        let ids = Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.compactMap(\.bundleIdentifier))
+        if ids != lastRunning { scan() }
+    }
+
+    func refreshSamples(force: Bool = false) {
+        if active.contains(where: { $0.id == "claude" }) { reloadClaude() }
+        if let cli = active.first(where: { $0.id == "agy" })?.cli, cli == selectedCLI,
+           force || Date().timeIntervalSince(lastQuery) >= 60 { queryAntigravity(cli) }
+    }
+
     func scan() {
         let workspace = NSWorkspace.shared
-        let running = workspace.runningApplications
+        let running = workspace.runningApplications.filter { !$0.isTerminated }
+        lastRunning = Set(running.compactMap(\.bundleIdentifier))
         let locations = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init) +
             ["/opt/homebrew/bin", "/usr/local/bin", home.appendingPathComponent(".local/bin").path,
              home.appendingPathComponent(".bun/bin").path, home.appendingPathComponent(".gemini/antigravity-cli/bin").path]
@@ -81,7 +98,7 @@ final class AIEnvironment: ObservableObject {
             }
             let cli = candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) &&
                 (try? $0.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-            guard app != nil || cli != nil else { return nil }
+            guard active != nil || app != nil || cli != nil else { return nil }
             return DetectedAI(provider: provider, app: app, cli: cli, running: active != nil)
         }
         checkedAt = Date()
@@ -112,6 +129,8 @@ final class AIEnvironment: ObservableObject {
             agyQuota = ProviderQuota(rows: [], capturedAt: nil, status: "缺少 Python 或额度组件")
             return
         }
+        selectedCLI = cli
+        lastQuery = Date()
         querying = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let process = Process()

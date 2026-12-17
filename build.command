@@ -7,7 +7,7 @@ mkdir -p Runtime .build
 ./Source/make-app-icon.command
 for ARCH in x86_64 arm64; do
     xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/CodexMini.swift Source/AIEnvironment.swift Source/QuotaModel.swift Source/StatusQuotaIndicator.swift Source/ReminderPolicy.swift Source/FloatingPlacement.swift Source/Weather.swift -o ".build/CodexMini-$ARCH" -framework AppKit -framework SwiftUI -framework CoreLocation
-    xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/Lifecycle.swift -o ".build/Lifecycle-$ARCH" -framework AppKit
+    xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/Lifecycle.swift Source/AIEnvironment.swift -o ".build/Lifecycle-$ARCH" -framework AppKit
  done
 lipo -create .build/CodexMini-x86_64 .build/CodexMini-arm64 -output "$APP/Contents/MacOS/axbro"
 lipo -create .build/Lifecycle-x86_64 .build/Lifecycle-arm64 -output Runtime/CodexMiniLifecycle
@@ -24,8 +24,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.dean.CodexMini</string>
 <key>CFBundleName</key><string>axbro</string>
 <key>CFBundleDisplayName</key><string>axbro</string>
-<key>CFBundleVersion</key><string>33</string>
-<key>CFBundleShortVersionString</key><string>1.20.0</string>
+<key>CFBundleVersion</key><string>34</string>
+<key>CFBundleShortVersionString</key><string>1.21.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

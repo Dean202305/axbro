@@ -82,12 +82,15 @@ final class Telemetry: ObservableObject {
     @Published var desktopFloating = false
     var toggleFloating: (() -> Void)?
     var showSoundSelector: ((ReminderEvent) -> Void)?
+    var showEnvironment: (() -> Void)?
     var showSettings: (() -> Void)?
     var showCodexActions: (() -> Void)?
     var onUpdate: (() -> Void)?
 
     func start() {
         aiEnvironment.scan()
+        codexRunning = aiEnvironment.active.contains { $0.id == "codex" }
+        var ticks = 0
         if weatherEnabled && !CommandLine.arguments.contains("--smoke-test") { weather.start() }
         if let data = UserDefaults.standard.data(forKey: "soundReminderHistory"),
            let history = try? JSONDecoder().decode(ReminderHistory.self, from: data) {
@@ -97,9 +100,21 @@ final class Telemetry: ObservableObject {
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.now = Date()
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").contains { !$0.isTerminated }
-            if self.codexRunning != running { self.codexRunning = running }
-            self.deliverReminders(self.reminders.tick(now: self.now.timeIntervalSince1970))
+            ticks += 1
+            self.aiEnvironment.checkRunning()
+            let running = self.aiEnvironment.active.contains { $0.id == "codex" }
+            if self.codexRunning != running {
+                self.codexRunning = running
+                if running { self.launchBridge() }
+                else {
+                    self.disconnectBridge()
+                    self.snapshot = .initial
+                    self.reminders = ReminderPolicy()
+                    self.reminders.history = self.savedReminderHistory
+                }
+            }
+            if ticks % 5 == 0 { self.aiEnvironment.refreshSamples() }
+            if running { self.deliverReminders(self.reminders.tick(now: self.now.timeIntervalSince1970)) }
         }
         clock = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -107,7 +122,7 @@ final class Telemetry: ObservableObject {
     }
 
     private func launchBridge() {
-        guard !stopped else { return }
+        guard !stopped, codexRunning else { return }
         guard let script = Bundle.main.url(forResource: "monitor", withExtension: "py") else {
             fail("监测组件缺失，请重新构建应用。")
             return
@@ -225,6 +240,9 @@ final class Telemetry: ObservableObject {
     func refresh() {
         guard Date().timeIntervalSince(lastRefresh) >= 2 else { return }
         lastRefresh = Date()
+        aiEnvironment.scan()
+        aiEnvironment.refreshSamples(force: true)
+        guard codexRunning else { return }
         if let bridge = bridge, bridge.isRunning {
             do { try input?.fileHandleForWriting.write(contentsOf: Data("refresh\n".utf8)) }
             catch { fail("刷新失败，正在重连。") }
@@ -237,12 +255,17 @@ final class Telemetry: ObservableObject {
     func stop() {
         stopped = true
         clock?.invalidate()
+        weather.stop()
+        disconnectBridge()
+    }
+
+    private func disconnectBridge() {
         restart?.invalidate()
         output?.fileHandleForReading.readabilityHandler = nil
         activeSound?.stop()
-        weather.stop()
         // Closing stdin lets the bridge terminate and reap its own app-server child.
         try? input?.fileHandleForWriting.close()
+        bridge = nil; input = nil; output = nil
     }
 }
 
@@ -349,10 +372,70 @@ struct PanelBackdrop: View {
     }
 }
 
+struct RunningQuotaList: View {
+    @ObservedObject var environment: AIEnvironment
+    let openDetails: () -> Void
+    private var tools: [DetectedAI] { environment.active.filter { $0.id != "codex" } }
+
+    private func hint(_ tool: DetectedAI) -> String {
+        switch tool.id {
+        case "claude": return "未接入 · 查看用量"
+        case "agy": return tool.cli == nil ? "未接入 · 查看指南" : (environment.querying ? "查询中…" : "查询模型额度")
+        case "workbuddy": return "查看积分指南"
+        case "deepseek", "roundtable", "opencode": return "查看供应商用量"
+        case "ollama": return "本地无配额"
+        default: return "查看用量指南"
+        }
+    }
+
+    private func row(_ tool: DetectedAI) -> some View {
+        let sample = tool.id == "claude" ? environment.claudeQuota : (tool.id == "agy" ? environment.agyQuota : nil)
+        let values = sample?.rows.map { "\($0.label) \($0.remaining)" }.joined(separator: "  ·  ") ?? ""
+        return Button {
+            if tool.id == "agy", let cli = tool.cli, values.isEmpty {
+                environment.queryAntigravity(cli)
+            } else { openDetails() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: tool.provider.symbol).frame(width: 15).foregroundColor(Palette.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 3) {
+                        Text(tool.provider.name).fontWeight(.semibold)
+                        Spacer(minLength: 0)
+                        if let stamp = sample?.capturedAt, stamp > 0, stamp < 1e11 {
+                            Text("采样 " + Date(timeIntervalSince1970: stamp).formatted(.dateTime.month().day().hour().minute()))
+                                .font(.system(size: 9)).foregroundColor(Palette.secondary)
+                        } else if sample?.status == nil {
+                            Text(hint(tool)).font(.system(size: 10)).foregroundColor(Palette.secondary)
+                        }
+                    }
+                    if !values.isEmpty {
+                        Text("剩余 " + values).monospacedDigit().foregroundColor(Palette.secondary)
+                    } else if let status = sample?.status {
+                        Text(status).font(.system(size: 9)).foregroundColor(Palette.amber)
+                    }
+                }
+                Image(systemName: "chevron.right").font(.system(size: 8)).foregroundColor(Palette.secondary)
+            }.font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
+                .frame(height: 40).contentShape(Rectangle())
+                .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 1) }
+        }.buttonStyle(.plain).help(values.isEmpty ? tool.provider.guide : values)
+    }
+
+    @ViewBuilder var body: some View {
+        let list = VStack(spacing: 0) { ForEach(tools) { row($0) } }
+        if tools.count > 5 {
+            ScrollView { list }.frame(height: 200)
+        } else { list }
+    }
+}
+
 struct Dashboard: View {
+    @ObservedObject private var environment: AIEnvironment
+    private var multi: Bool { environment.active.count > 1 }
     @ObservedObject var model: Telemetry
     @ObservedObject private var weather: WeatherController
-    init(model: Telemetry) { self.model = model; self.weather = model.weather }
+    init(model: Telemetry) { self.model = model; self.weather = model.weather; self.environment = model.aiEnvironment }
     private var snapshot: Snapshot { model.snapshot }
     private var stale: Bool { snapshot.usageState != "live" }
     private var statusColor: Color {
@@ -382,6 +465,48 @@ struct Dashboard: View {
         let elapsed = max(0, Int(model.now.timeIntervalSince1970 - timestamp))
         if stale { return "上次数据" }
         return elapsed < 5 ? "刚刚更新" : "\(elapsed) 秒前更新"
+    }
+
+    @ViewBuilder private var codexContent: some View {
+            HStack(alignment: .top, spacing: 19) {
+                QuotaRing(window: snapshot.usage?.mainWindow, stale: stale, caption: primaryCaption, lineWidth: 8)
+                if let other = snapshot.usage?.otherWindow {
+                    QuotaRing(window: other, stale: stale, caption: other.label, emphasis: 0.82, lineWidth: 6)
+                } else {
+                    VStack(spacing: 6) {
+                        Text(snapshot.usage?.planTitle ?? "连接中").font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(Palette.green).lineLimit(1).minimumScaleFactor(0.7)
+                        Text(snapshot.usage?.mainWindow.map { "已用 \(Int($0.usedPercent.rounded()))%" } ?? "等待额度")
+                            .font(.system(size: 10)).foregroundColor(Palette.secondary)
+                        Text("当前套餐").font(.system(size: 9)).foregroundColor(Palette.secondary)
+                    }.frame(width: 82, height: 78).help("套餐由 Codex 实时返回：" + (snapshot.usage?.plan ?? "未知"))
+                }
+                weatherColumn
+            }.frame(height: 92).padding(.bottom, 4)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("距重置").foregroundColor(Palette.secondary)
+                Text(countdown).fontWeight(.semibold).monospacedDigit()
+                Spacer(minLength: 4)
+                Text("可重置").foregroundColor(Palette.secondary)
+                Text(snapshot.usage?.resetCount.map { "\($0) 次" } ?? "—").fontWeight(.semibold).monospacedDigit()
+            }.font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.8).frame(height: 20)
+            Rectangle().fill(Palette.line).frame(height: 1).padding(.vertical, 5)
+            VStack(spacing: 4) {
+                resetRow("下次重置", snapshot.usage?.mainWindow)
+                if let other = snapshot.usage?.otherWindow {
+                    resetRow(other.windowDurationMins == 10080 ? "每周重置" : "其他额度重置", other)
+                } else {
+                    HStack { Text("计量周期").foregroundColor(Palette.secondary); Spacer(); Text(snapshot.usage?.mainWindow?.period ?? "未提供") }
+                        .font(.system(size: 10)).frame(height: 12)
+                }
+            }.padding(.bottom, 8)
+            if !snapshot.usageMessage.isEmpty {
+                Text(snapshot.usageMessage).font(.system(size: 10)).foregroundColor(Palette.amber)
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+            } else if snapshot.usage?.allowed == false {
+                Text("当前账户暂不可使用常规额度")
+                    .font(.system(size: 10)).foregroundColor(Palette.amber).padding(.bottom, 6)
+            }
     }
 
     private var currentDate: String {
@@ -467,7 +592,7 @@ struct Dashboard: View {
                     }.font(.system(size: 9)).lineLimit(1)
                 }.overlay(HeaderDragHandle(enabled: model.desktopFloating))
                 Spacer(minLength: 4)
-                taskBadge
+                if model.codexRunning { taskBadge }
                 Button { model.showSettings?() } label: {
                     Image(systemName: "gearshape").font(.system(size: 11)).frame(width: 19, height: 20)
                 }.buttonStyle(.borderless).help("设置").accessibilityLabel("设置")
@@ -486,60 +611,38 @@ struct Dashboard: View {
                  .accessibilityLabel(model.desktopFloating ? "返回菜单栏" : "固定到桌面")
             }.frame(height: 22).padding(.bottom, 6)
 
-            HStack(alignment: .top, spacing: 19) {
-                QuotaRing(window: snapshot.usage?.mainWindow, stale: stale, caption: primaryCaption, lineWidth: 8)
-                if let other = snapshot.usage?.otherWindow {
-                    QuotaRing(window: other, stale: stale, caption: other.label, emphasis: 0.82, lineWidth: 6)
-                } else {
-                    VStack(spacing: 6) {
-                        Text(snapshot.usage?.planTitle ?? "连接中").font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(Palette.green).lineLimit(1).minimumScaleFactor(0.7)
-                        Text(snapshot.usage?.mainWindow.map { "已用 \(Int($0.usedPercent.rounded()))%" } ?? "等待额度")
-                            .font(.system(size: 10)).foregroundColor(Palette.secondary)
-                        Text("当前套餐").font(.system(size: 9)).foregroundColor(Palette.secondary)
-                    }.frame(width: 82, height: 78).help("套餐由 Codex 实时返回：" + (snapshot.usage?.plan ?? "未知"))
+            if model.codexRunning {
+                if multi {
+                    HStack {
+                        Text("Codex").fontWeight(.semibold)
+                        Spacer()
+                        Text(updated).foregroundColor(Palette.secondary)
+                    }.font(.system(size: 10)).padding(.bottom, 5)
                 }
-                weatherColumn
-            }.frame(height: 92).padding(.bottom, 4)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("距重置").foregroundColor(Palette.secondary)
-                Text(countdown).fontWeight(.semibold).monospacedDigit()
-                Spacer(minLength: 4)
-                Text("可重置").foregroundColor(Palette.secondary)
-                Text(snapshot.usage?.resetCount.map { "\($0) 次" } ?? "—").fontWeight(.semibold).monospacedDigit()
-            }.font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.8).frame(height: 20)
-            Rectangle().fill(Palette.line).frame(height: 1).padding(.vertical, 5)
-            VStack(spacing: 4) {
-                resetRow("下次重置", snapshot.usage?.mainWindow)
-                if let other = snapshot.usage?.otherWindow {
-                    resetRow(other.windowDurationMins == 10080 ? "每周重置" : "其他额度重置", other)
-                } else {
-                    HStack { Text("计量周期").foregroundColor(Palette.secondary); Spacer(); Text(snapshot.usage?.mainWindow?.period ?? "未提供") }
-                        .font(.system(size: 10)).frame(height: 12)
-                }
-            }.padding(.bottom, 8)
-            if !snapshot.usageMessage.isEmpty {
-                Text(snapshot.usageMessage).font(.system(size: 10)).foregroundColor(Palette.amber)
-                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
-            } else if snapshot.usage?.allowed == false {
-                Text("当前账户暂不可使用常规额度")
-                    .font(.system(size: 10)).foregroundColor(Palette.amber).padding(.bottom, 6)
+                codexContent
+            } else if environment.active.isEmpty {
+                Text("暂无运行中的 AI 应用").font(.system(size: 11)).padding(.vertical, 10)
             }
+            RunningQuotaList(environment: environment) { model.showEnvironment?() }
             HStack(spacing: 4) {
                 Image(systemName: model.weatherEnabled ? "location.fill" : "location.slash").font(.system(size: 9)).foregroundColor(Palette.secondary)
                 Text(weatherTitle).font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1).minimumScaleFactor(0.8).help(weatherDetail)
                 Spacer(minLength: 4)
+                if model.codexRunning && !multi {
                 Circle().fill(stale ? Palette.amber : Palette.green).frame(width: 4, height: 4).accessibilityHidden(true)
                 Text(updated).font(.system(size: 9)).foregroundColor(Palette.secondary)
                     .lineLimit(1).minimumScaleFactor(0.8).help(snapshot.usageMessage.isEmpty ? updated : snapshot.usageMessage)
+                } else {
+                    Text("\(environment.active.count) 个应用运行中").font(.system(size: 9)).foregroundColor(Palette.secondary)
+                }
                 Button { model.refresh() } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 11)).frame(width: 19, height: 18)
                 }.buttonStyle(.borderless).accessibilityLabel("刷新用量与任务状态").keyboardShortcut("r", modifiers: .command)
             }.frame(height: 18)
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
-        .frame(width: 270).frame(minHeight: 227)
+        .frame(width: 270).frame(minHeight: model.codexRunning ? 227 : 0)
         .foregroundColor(.white)
         .background { PanelBackdrop(model: model) }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -844,7 +947,7 @@ struct AboutView: View {
                 Text(model.codexRunning ? "Codex 已运行" : "Codex 未运行").font(.system(size: 10))
             }
             Divider()
-            aboutText("本机监测", "Codex 额度与任务每 5 秒刷新，随 Codex 启停。其他工具的安装与额度状态见「AI 工具与额度」。")
+            aboutText("本机监测", "Codex 额度与任务每 5 秒刷新，看板随支持的 AI 桌面应用启停，按应用显示额度或查看入口。")
             aboutText("声音提醒", "剩余用量低于 5%、当前额度窗口重置时提醒。点击系统提示音即可播放并保存。")
             aboutText("任务统计", "仅统计当前用户本机日志，等待输入可能计入。运行不代表持续消耗；不含云端、其他设备及内部子代理。")
             aboutText("数据与环境", "仅使用安装者本机数据，不附带他人账号或聊天记录。需要已登录的 Codex 与 Python 3。")
@@ -889,6 +992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isPinned = false
     private var globalClick: Any?
     private var localClick: Any?
+    private var runningObserver: AnyCancellable?
     private var tracking: NSTrackingArea?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -938,6 +1042,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.hidePanel()
         }
         model.toggleFloating = { [weak self] in self?.toggleDesktopFloating() }
+        model.showEnvironment = { [weak self] in self?.openAIEnvironment() }
         model.showSettings = { [weak self] in self?.presentSettings() }
         model.showCodexActions = { [weak self] in self?.presentCodexActions() }
         model.showSoundSelector = { [weak self] event in
@@ -945,6 +1050,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { self?.presentSoundSelector(event) }
         }
         panel = window
+        runningObserver = model.aiEnvironment.$tools.map { $0.filter(\.running).map(\.id) }
+            .removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
+                self?.resizePanel()
+                self?.updateStatus()
+            }
         model.onUpdate = { [weak self] in
             self?.updateStatus()
             self?.resizePanel()
@@ -976,6 +1086,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func updateStatus() {
         guard let button = statusItem?.button else { return }
+        if !model.codexRunning {
+            let count = model.aiEnvironment.active.count
+            button.image = NSImage(systemSymbolName: "square.stack", accessibilityDescription: "运行中")
+            button.imagePosition = .imageLeading
+            button.title = " \(count)"
+            button.toolTip = "axbro · \(count) 个应用运行中"
+            button.setAccessibilityValue(button.toolTip)
+            return
+        }
+        button.title = ""
+        button.imagePosition = .imageOnly
         let snapshot = model.snapshot
         let indicator = StatusQuotaIndicator(remaining: snapshot.usage?.mainWindow?.remaining,
                                              isStale: snapshot.usageState != "live")
@@ -999,7 +1120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if size.width > 0 && size.height > 0 {
             panel.setContentSize(size)
             if model.desktopFloating {
-                panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: previousTop - panel.frame.height))
+                let position = FloatingPlacement(x: panel.frame.minX, top: previousTop)
+                if let origin = position.origin(size: size, screens: NSScreen.screens.map(\.visibleFrame)) {
+                    panel.setFrameOrigin(origin)
+                }
             }
         }
         if panel.isVisible && !model.desktopFloating { positionPanel() }
@@ -1254,7 +1378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.settingsPopover?.performClose(nil)
             self.soundPopover?.performClose(nil)
             panel.cancelOperation(nil)
-            self.writeSmokeResult(["passed": hovered && pinned && floating && survivesOutside && retainsPosition && restored && soundListOpened && settingsOpened && settingsStaysOpen && !panel.isVisible && size.width == 270 && size.height == 227 && clockTicks && menuWired && statusIconVisible,
+            self.writeSmokeResult(["passed": hovered && pinned && floating && survivesOutside && retainsPosition && restored && soundListOpened && settingsOpened && settingsStaysOpen && !panel.isVisible && size.width == 270 && (self.model.aiEnvironment.active.count > 1 ? size.height > 227 : size.height == 227) && clockTicks && menuWired && statusIconVisible,
                                    "hoverExpanded": hovered, "clickPinned": pinned,
                                    "desktopFloating": floating, "survivesOutsideClick": survivesOutside,
                                    "positionSurvivesRefresh": retainsPosition, "restoredToMenuBar": restored,
@@ -1289,6 +1413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 model.weather.reading = response.reading(now: Date().timeIntervalSince1970)
                 model.weather.place = "天气演示"
             }
+            model.codexRunning = true
             let soundPreview = CommandLine.arguments.contains("--sound-preview")
             let content = CommandLine.arguments.contains("--environment-preview")
                 ? AnyView(SettingsView(model: model, startsWithEnvironment: true, onDone: {}))

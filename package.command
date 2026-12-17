@@ -10,9 +10,9 @@ cp Runtime/CodexMiniLifecycle "$PACKAGE/Runtime/CodexMiniLifecycle"
 cp 设置随Codex启动.command "$PACKAGE/安装.command"
 cp 取消随Codex启动.command "$PACKAGE/取消自动关联.command"
 cat > "$PACKAGE/安装说明.txt" <<'TXT'
-axbro 1.20.0 — AI 工具与额度看板，macOS 13+，Intel 与 Apple 芯片通用版
+axbro 1.21.0 — AI 工具与额度看板，macOS 13+，Intel 与 Apple 芯片通用版
 
-双击“安装.command”，安装到当前用户 Applications，启用随 Codex 启动与退出。
+双击“安装.command”，安装到当前用户 Applications，随支持的 AI 桌面应用启动，全部退出后关闭。
 读取额度需要本机已登录的 Codex，以及 Python 3（Homebrew 或 Command Line Tools）。
 采用独立的 axbro“a＋余量环”应用标志。
 菜单栏使用 a 形品牌余量标志＋剩余百分比，颜色由 100% 的绿色经过黄色平滑变为 0% 的红色。

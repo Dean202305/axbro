@@ -24,7 +24,7 @@ fi
 if [[ -x Runtime/CodexMiniLifecycle ]]; then
     cp Runtime/CodexMiniLifecycle "$SUPPORT_DIR/CodexMiniLifecycle.new"
 else
-    xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx13.0" Source/Lifecycle.swift -o "$SUPPORT_DIR/CodexMiniLifecycle.new" -framework AppKit
+    xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx13.0" Source/Lifecycle.swift Source/AIEnvironment.swift -o "$SUPPORT_DIR/CodexMiniLifecycle.new" -framework AppKit
 fi
 codesign --force --sign - "$SUPPORT_DIR/CodexMiniLifecycle.new"
 mv "$SUPPORT_DIR/CodexMiniLifecycle.new" "$SUPPORT_DIR/CodexMiniLifecycle"
@@ -50,4 +50,4 @@ plutil -insert StandardOutPath -string "$SUPPORT_DIR/lifecycle.log" "$AGENT_PLIS
 plutil -insert StandardErrorPath -string "$SUPPORT_DIR/lifecycle-error.log" "$AGENT_PLIST"
 chmod 644 "$AGENT_PLIST"
 launchctl bootstrap "gui/$UID" "$AGENT_PLIST"
-echo "已设置：本机 Codex 启动时自动打开看板；退出 Codex 后关闭。"
+echo "已设置：打开支持的 AI 桌面应用时启动看板，全部退出后关闭。"
