@@ -5,6 +5,9 @@ APP="axbro.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mkdir -p Runtime .build
 ./Source/make-app-icon.command
+# The reader is a separate release. Dashboard builds must not rebuild it.
+if [[ ! -d "Runtime/axbro 额度助手.app" ]]; then ./Source/build-reader.command; fi
+codesign --verify --strict "Runtime/axbro 额度助手.app"
 for ARCH in x86_64 arm64; do
     xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/CodexMini.swift Source/Energy.swift Source/Crew.swift Source/AIEnvironment.swift Source/DesktopQuota.swift Source/QuotaModel.swift Source/StatusQuotaIndicator.swift Source/ReminderPolicy.swift Source/FloatingPlacement.swift Source/Weather.swift -o ".build/CodexMini-$ARCH" -framework AppKit -framework WebKit -framework SwiftUI -framework CoreLocation
     xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx13.0" Source/Lifecycle.swift Source/AIEnvironment.swift Source/DesktopQuota.swift -o ".build/Lifecycle-$ARCH" -framework AppKit
@@ -25,8 +28,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.dean.CodexMini</string>
 <key>CFBundleName</key><string>axbro</string>
 <key>CFBundleDisplayName</key><string>axbro</string>
-<key>CFBundleVersion</key><string>38</string>
-<key>CFBundleShortVersionString</key><string>1.25.0</string>
+<key>CFBundleVersion</key><string>43</string>
+<key>CFBundleShortVersionString</key><string>1.30.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

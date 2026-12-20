@@ -52,6 +52,10 @@ def agy_rows(output):
             heading = True
             continue
         if not heading:
+            # Current agy emits tab-separated rows with no column names.
+            fields = line.split('\t')
+            if len(fields) == 4 and re.fullmatch(r'[\w .()+-]{1,60}', fields[0]) and re.fullmatch(r'[\w -]+ Limit Remaining', fields[1]) and re.fullmatch(r'(?:100|[0-9]{1,2})(?:\.[0-9]+)?%',fields[2]) and float(fields[2][:-1]) <= 100 and re.fullmatch(r'\d{4}-\d{2}-\d{2}T[\d:.]+Z',fields[3]):
+                rows.append({'label':fields[0]+' · '+fields[1], 'remaining':fields[2], 'resetText':fields[3]})
             continue
         columns = [part.strip() for part in re.split(r'\s{2,}|[│|]', line.strip(' │|')) if part.strip()]
         if len(columns) < 3:

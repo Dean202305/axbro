@@ -18,6 +18,18 @@ if [[ -d "$APP_DEST" ]]; then
     fi
 fi
 mkdir -p "$HOME/Applications" "$SUPPORT_DIR" "$HOME/Library/LaunchAgents"
+READER="$HOME/Applications/axbro 额度助手.app"
+SOURCE_READER="$PWD/Runtime/axbro 额度助手.app"
+# Install once. Never replace or re-sign the existing permission holder on updates.
+if [[ ! -e "$READER" ]]; then
+    codesign --verify --strict "$SOURCE_READER"
+    ditto --norsrc --noextattr "$SOURCE_READER" "$READER"
+fi
+if [[ -L "$READER" || "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$READER/Contents/Info.plist")" != "local.dean.axbro.QuotaReader" ]]; then
+    echo "同名程序不是 axbro 额度助手，已停止安装。"
+    exit 1
+fi
+codesign --verify --strict "$READER"
 if launchctl print "gui/$UID/$AGENT_LABEL" >/dev/null 2>&1; then
     launchctl bootout "gui/$UID/$AGENT_LABEL"
 fi

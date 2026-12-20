@@ -166,6 +166,66 @@ class LocalTasks:
             return {'count': None, 'state': 'unknown', 'detail': '暂时无法读取本机任务状态。'}
 
 
+def auth_stamp():
+    # File metadata only. Do not carry readings across sign-ins.
+    try:
+        return (HOME / 'auth.json').stat().st_mtime
+    except OSError:
+        return None
+
+
+def session_usage(after, now):
+    if after is None:
+        return None
+    root = (HOME / 'sessions').resolve()
+    latest = None
+    try:
+        db = max(HOME.glob('state_*.sqlite'), key=lambda p: int(p.stem.split('_')[-1]))
+        connection = sqlite3.connect(db.as_uri()+'?mode=ro', uri=True, timeout=.1)
+        try:
+            paths = connection.execute('SELECT rollout_path FROM threads WHERE archived=0 ORDER BY updated_at DESC LIMIT 8').fetchall()
+        finally:
+            connection.close()
+    except (ValueError, sqlite3.Error, OSError):
+        return None
+    for (name,) in paths:
+        try:
+            path = Path(name).resolve()
+            path.relative_to(root)
+            st = path.stat()
+            if st.st_uid != os.getuid() or st.st_mtime <= after or path.suffix != '.jsonl':
+                continue
+            with path.open('rb') as stream:
+                stream.seek(max(0, st.st_size - 524288))
+                lines = stream.read(524288).splitlines()
+        except (ValueError, TypeError, OSError):
+            continue
+        for line in reversed(lines):
+            if b'"rate_limits"' not in line or b'"token_count"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+                payload = event['payload']
+                data = payload['rate_limits']
+                when = timestamp(event['timestamp'])
+                if event['type'] != 'event_msg' or payload['type'] != 'token_count' or data['limit_id'] != 'codex':
+                    continue
+                if not when or not max(after, now-3600) < when <= now:
+                    continue
+                usage = dict(plan=data.get('plan_type'), allowed=None, resetCount=None)
+                for key in ('primary','secondary'):
+                    w = data.get(key)
+                    if w and 0 <= w['used_percent'] <= 100 and w['resets_at'] > now and w['window_minutes'] > 0:
+                        usage[key] = dict(usedPercent=w['used_percent'],windowDurationMins=w['window_minutes'],resetsAt=w['resets_at'])
+                if usage.get('primary') or usage.get('secondary'):
+                    latest = (when, usage)
+                    after = when
+                    break
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+    return latest
+
+
 class Monitor:
     def __init__(self):
         self.selector = selectors.DefaultSelector()
@@ -183,6 +243,10 @@ class Monitor:
         self.snapshot = {'kind': 'snapshot', 'usage': None, 'usageUpdatedAt': None,
                          'usageState': 'loading', 'usageMessage': '正在连接 Codex…',
                          'tasks': {'count': None, 'state': 'loading', 'detail': '正在读取本机任务状态…'}}
+        self.auth = auth_stamp()
+        self.blocked = False
+        self.local_due = 0
+        self.failures = 0
         self.running = True
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
@@ -213,9 +277,42 @@ class Monitor:
         self.pending.clear()
         self.buffer = b''
 
+    def local_refresh(self):
+        now = time.time()
+        stamp = auth_stamp()
+        if stamp != self.auth:
+            self.auth = stamp
+            self.blocked = False
+            self.snapshot.update(usage=None,usageUpdatedAt=None,usageState='signedOut',usageMessage='账户变更，重新同步')
+            self.close_server()
+            self.retry_at = 0
+            self.emit()
+            return
+        if self.blocked:
+            return
+        old = self.snapshot['usageUpdatedAt'] or 0
+        sample = session_usage(max(stamp,old), now) if stamp else None
+        if sample:
+            when, usage = sample
+            previous = self.snapshot.get('usage') or {}
+            if (previous.get('plan') == usage.get('plan') and when - getattr(self,'credit_at',0) < 300
+                    and all((previous.get(k) or {}).get('resetsAt') == (usage.get(k) or {}).get('resetsAt')
+                            for k in ('primary','secondary'))):
+                usage['resetCount'] = previous.get('resetCount')
+            self.snapshot.update(usage=usage,usageUpdatedAt=when,
+                                 usageState='live' if now-when<60 else 'stale',usageMessage='本机记录')
+            self.emit()
+        elif old and now-old>=60 and self.snapshot['usageState']=='live':
+            self.snapshot.update(usageState='stale',usageMessage='同步重试中')
+            self.emit()
+
     def unavailable(self, message):
-        self.snapshot['usageState'] = 'stale' if self.snapshot['usage'] is not None else 'unavailable'
-        self.snapshot['usageMessage'] = message
+        old = self.snapshot['usageUpdatedAt']
+        if old and time.time()-old < 60 and self.snapshot['usageState']=='live' and self.snapshot['usageMessage']=='本机记录':
+            self.snapshot['usageMessage'] = '本机记录'
+        else:
+            self.snapshot['usageState'] = 'stale' if self.snapshot['usage'] is not None else 'unavailable'
+            self.snapshot['usageMessage'] = message
         self.emit()
 
     def connect(self):
@@ -229,7 +326,7 @@ class Monitor:
                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
             os.set_blocking(self.process.stdout.fileno(), False)
             self.selector.register(self.process.stdout, selectors.EVENT_READ, 'server')
-            self.send('initialize', {'clientInfo': {'name': 'axbro', 'title': 'axbro', 'version': '1.19.0'},
+            self.send('initialize', {'clientInfo': {'name': 'axbro', 'title': 'axbro', 'version': '1.30.0'},
                                      'capabilities': {'experimentalApi': True}})
         except OSError:
             self.close_server()
@@ -253,7 +350,15 @@ class Monitor:
         if pending:
             method = pending[0]
             if 'error' in packet:
-                self.unavailable('无法读取用量，请确认 Codex 已登录 ChatGPT。')
+                error = str(packet['error']).lower()
+                if any(x in error for x in ('401','not logged in','unauthorized','login required','not authenticated')):
+                    self.blocked = True
+                    self.snapshot.update(usage=None,usageUpdatedAt=None,usageState='signedOut',usageMessage='请重新登录 Codex')
+                    self.emit()
+                else:
+                    self.unavailable('接口暂不可用，重试中')
+                self.failures = min(3,self.failures+1)
+                self.usage_due = time.monotonic() + (5,5,10,20)[self.failures]
                 if method == 'initialize':
                     self.close_server()
                 return
@@ -262,7 +367,9 @@ class Monitor:
                 self.ready = True
                 self.usage_due = 0
             elif method == 'account/rateLimits/read':
-                self.apply_usage(packet.get('result', {}))
+                if self.auth == auth_stamp():
+                    self.apply_usage(packet.get('result', {}))
+                self.usage_due = time.monotonic()+5
         elif packet.get('method') == 'account/rateLimits/updated':
             # Notification can omit reset credits: schedule an authoritative full read.
             self.usage_due = 0
@@ -280,6 +387,13 @@ class Monitor:
         if not isinstance(bucket, dict):
             self.unavailable('当前账户未提供 Codex 用量。')
             return
+        if not any(isinstance(bucket.get(key),dict) and isinstance(bucket[key].get('usedPercent'),(int,float))
+                   and 0 <= bucket[key]['usedPercent'] <= 100 for key in ('primary','secondary')):
+            self.unavailable('额度窗口暂缺，重试中')
+            return
+        self.blocked = False
+        self.failures = 0
+        self.credit_at = time.time()
         credits = result.get('rateLimitResetCredits')
         self.snapshot.update(usage={'primary': bucket.get('primary'), 'secondary': bucket.get('secondary'),
                                     'resetCount': credits.get('availableCount') if isinstance(credits, dict) else None,
@@ -301,6 +415,9 @@ class Monitor:
         try:
             while self.running:
                 now = time.monotonic()
+                if now >= self.local_due:
+                    self.local_refresh()
+                    self.local_due = now + 5
                 if self.process is None and now >= self.retry_at:
                     self.connect()
                 if self.process is not None:

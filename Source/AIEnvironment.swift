@@ -58,25 +58,39 @@ final class AIEnvironment: ObservableObject {
     @Published private var desktop = [String:DesktopReading]()
     @Published private(set) var tasks = [String:Bool]()
     var onBalance: ((String,String) -> Void)?
-    private var checkingTasks = false
-    private func checkTasks() {
-        guard !checkingTasks, !needsAccess, !CommandLine.arguments.contains("--render-preview") else { return }
-        let targets = active.filter { ["workbuddy","agy","claude","deepseek"].contains($0.id) }
-        guard !targets.isEmpty else { return }
-        checkingTasks = true
-        queue.async { [weak self] in
-            var found = [String:Bool]()
-            for tool in targets {
-                guard let bundle = tool.provider.bundles.first,
-                      let app = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first else { continue }
-                found[tool.id] = DesktopQuota(app).taskState(tool.id)
-            }
-            let result = found
-            DispatchQueue.main.async {
-                self?.checkingTasks = false
-                if self?.tasks != result { self?.tasks = result }
-            }
+    private var lastLaunch = Date.distantPast
+    @Published private(set) var needsAccess = true
+    @Published private(set) var readerOnline = false
+    private struct Heartbeat: Decodable {
+        let pid: Int32
+        let access: Bool
+        let time: Double
+        let tasks: [String:Bool]
+    }
+    private var testing: Bool {
+        CommandLine.arguments.contains("--render-preview") || CommandLine.arguments.contains("--smoke-test")
+    }
+    private func checkReader() {
+        guard !testing, active.contains(where:{$0.id != "codex"}) else {return}
+        let url=home.appendingPathComponent("Applications/axbro 额度助手.app")
+        let running=NSRunningApplication.runningApplications(withBundleIdentifier:"local.dean.axbro.QuotaReader")
+            .first { $0.bundleURL?.standardizedFileURL.path == url.standardizedFileURL.path }
+        if running == nil && Date().timeIntervalSince(lastLaunch)>20 && FileManager.default.fileExists(atPath:url.path) {
+            lastLaunch=Date()
+            let config=NSWorkspace.OpenConfiguration()
+            config.activates=false
+            NSWorkspace.shared.openApplication(at:url,configuration:config){_,_ in}
         }
+        var heartbeat:Heartbeat?
+        if let reader=running,let data=try? Data(contentsOf:DesktopReading.file("reader-state")),data.count<4096,
+           let info=try? JSONDecoder().decode(Heartbeat.self,from:data),info.pid==reader.processIdentifier,
+           (0..<12).contains(Date().timeIntervalSince1970-info.time) { heartbeat=info }
+        if readerOnline != (heartbeat != nil) {readerOnline = heartbeat != nil}
+        let access=heartbeat?.access == true
+        if needsAccess == access {needsAccess = !access}
+        UserDefaults.standard.set(access,forKey:"desktopQuotaAccess")
+        let statuses=access ? (heartbeat?.tasks ?? [:]) : [:]
+        if tasks != statuses {tasks=statuses}
     }
     private var nextCheck = [String:Date]()
     private var busy = Set<String>()
@@ -84,49 +98,64 @@ final class AIEnvironment: ObservableObject {
     private let home = FileManager.default.homeDirectoryForCurrentUser
     var active: [DetectedAI] { tools.filter(\.running) }
     private var lastRunning = Set<String>()
-    private var didCheckAccess: Bool?
-    var needsAccess: Bool { !AXIsProcessTrusted() }
-
+    private let cliQueue = DispatchQueue(label:"axbro.agy.usage",qos:.utility)
+    private static func agyReading(_ app:NSRunningApplication, exe:URL) -> DesktopReading? {
+        guard let adapter=Bundle.main.url(forResource:"ai_quota",withExtension:"py") else { return nil }
+        let process=Process(), pipe=Pipe()
+        process.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+        process.arguments=["-B",adapter.path,"agy",exe.path]
+        process.standardOutput=pipe
+        process.standardError=FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data=pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus==0, let quota=try? JSONDecoder().decode(ProviderQuota.self,from:data),
+              !quota.rows.isEmpty else { return nil }
+        let values=quota.rows.map { row -> [String] in
+            let label=row.label.contains("Weekly") ? "每周" : row.label.contains("Hour") ? "5 小时" : row.label
+            return [label,row.remaining]
+        }
+        return DesktopReading(pid:app.processIdentifier,started:Int(app.launchDate?.timeIntervalSince1970 ?? 0),
+            timestamp:Date().timeIntervalSince1970,values:values,note:"Antigravity CLI")
+    }
     private func automatic(_ tool: DetectedAI, force: Bool = false) {
         let id = tool.id
         guard ["workbuddy","agy","claude","deepseek"].contains(id), tool.running,
               let bundle = tool.provider.bundles.first,
               let app = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first else { return }
-        if desktop[id]?.pid != app.processIdentifier {
-            desktop[id] = DesktopReading.cached(id, app:app)
+        if let previous = desktop[id], previous.pid != app.processIdentifier {
+            desktop[id] = nil
+            nextCheck[id] = nil
         }
-        if CommandLine.arguments.contains("--render-preview") || CommandLine.arguments.contains("--smoke-test") { return }
-        let trusted = AXIsProcessTrusted()
-        if didCheckAccess != trusted {
-            didCheckAccess = trusted
-            UserDefaults.standard.set(trusted, forKey:"desktopQuotaAccess")
-            if !trusted && !UserDefaults.standard.bool(forKey:"requestedDesktopQuotaAccess") {
-                UserDefaults.standard.set(true, forKey:"requestedDesktopQuotaAccess")
-                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-                _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-            }
+        if testing { return }
+        if let fresh = DesktopReading.cached(id,app:app), fresh.timestamp > (desktop[id]?.timestamp ?? 0) {
+            desktop[id]=fresh
+            if !needsAccess,Date().timeIntervalSince1970-fresh.timestamp<35,
+               let pair=fresh.values.first,pair.count==2 { onBalance?(id,pair[1]) }
         }
-        guard trusted else {
-            if setup[id] != "等待辅助功能授权" { setup[id] = "等待辅助功能授权" }
+        if id=="agy",let cached=DesktopReading.cached("agy-cli",app:app),cached.timestamp>(desktop[id]?.timestamp ?? 0) {desktop[id]=cached}
+        let exe=home.appendingPathComponent("Library/Application Support/axbro/bin/agy")
+        if id != "agy" || !FileManager.default.isExecutableFile(atPath:exe.path) {
+            let state=needsAccess ? (readerOnline ? "待授权额度助手" : "额度助手连接中") : "等待客户端返回额度"
+            if setup[id] != state {setup[id]=state}
             return
         }
-        guard !busy.contains(id), force || Date() >= nextCheck[id,default:.distantPast] else { return }
+        if !needsAccess,let sample=desktop[id],sample.note != "Antigravity CLI",Date().timeIntervalSince1970-sample.timestamp<60 {return}
+        guard !busy.contains(id),force || Date() >= nextCheck[id,default:.distantPast] else {return}
         busy.insert(id)
-        setup[id] = "读取桌面额度…"
-        queue.async { [weak self] in
-            let value = DesktopQuota(app).read(id)
-            if let value = value, !app.isTerminated { try? value.save(id) }
+        if desktop[id]==nil {setup[id]="正在同步…"}
+        cliQueue.async { [weak self] in
+            let value=Self.agyReading(app,exe:exe)
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self=self else {return}
                 self.busy.remove(id)
-                guard !app.isTerminated else { return }
-                if let value = value {
-                    self.desktop[id] = value
-                    if let pair = value.values.first, pair.count == 2 { self.onBalance?(id,pair[1]) }
+                guard !app.isTerminated else {return}
+                if let value=value {
+                    self.desktop[id]=value
+                    try? value.save("agy-cli")
                 }
-                self.setup[id] = value?.note ?? (value == nil ? "等待客户端返回额度" : "已读取")
-                let delay: Double = value == nil ? 60 : (id == "claude" ? 600 : id == "deepseek" ? 15 : 120)
-                self.nextCheck[id] = Date().addingTimeInterval(delay)
+                self.setup[id]=value?.note ?? "等待客户端返回额度"
+                self.nextCheck[id]=Date().addingTimeInterval(value==nil ? 20 : 30)
             }
         }
     }
@@ -146,7 +175,7 @@ final class AIEnvironment: ObservableObject {
     }
 
     func refreshSamples(force: Bool = false) {
-        checkTasks()
+        checkReader()
         for tool in active { automatic(tool, force: force) }
     }
 
@@ -173,7 +202,7 @@ final class AIEnvironment: ObservableObject {
         checkedAt = Date()
         let runningIDs = Set(active.map(\.id))
         tasks = tasks.filter { runningIDs.contains($0.key) }
-        checkTasks()
+        checkReader()
         desktop = desktop.filter { runningIDs.contains($0.key) }
         nextCheck = nextCheck.filter { runningIDs.contains($0.key) }
         for tool in active { automatic(tool) }

@@ -67,11 +67,12 @@ extension Telemetry {
             let sample = aiEnvironment.sample(id)
             let row = sample?.rows.first
             let stamp = sample?.capturedAt
-            let stale = aiEnvironment.needsAccess || stamp == nil || now.timeIntervalSince1970 - (stamp ?? 0) > (id == "deepseek" ? 45 : id == "claude" ? 660 : 165)
+            let cli = sample?.status == "Antigravity CLI"
+            let stale = (aiEnvironment.needsAccess && !cli) || stamp == nil || now.timeIntervalSince1970 - (stamp ?? 0) > (id == "deepseek" ? 45 : id == "claude" ? 165 : 90)
             let e = row.flatMap { limits.energy(id:id,value:$0.remaining) }
             let free = sample?.status?.hasPrefix("Free") == true
             let amount = row?.remaining ?? (free ? "Free" : "—")
-            let caption = row.map { r in id == "workbuddy" ? "积分余额" : id == "deepseek" ? "账户余额" : r.label+"剩余" } ?? (free ? "未提供比例" : aiEnvironment.setup[id] ?? "暂无额度")
+            let caption = row.map { r in id == "workbuddy" ? "积分余额" : id == "deepseek" ? "账户余额" : (cli ? "CLI · " : "")+r.label+"剩余" } ?? (free ? "未提供比例" : aiEnvironment.setup[id] ?? "暂无额度")
             let time = stamp.map { Date(timeIntervalSince1970:$0).formatted(.dateTime.hour().minute()) }
             let details = sample?.rows.map { $0.label+" "+$0.remaining }.joined(separator:" · ") ?? ""
             result.append(CrewMember(id:id,name:tool.provider.name,amount:amount,caption:caption,
@@ -91,7 +92,19 @@ struct CrewStrip: NSViewRepresentable {
     let members: [CrewMember]
     let visible: Bool
     @Environment(\.accessibilityReduceMotion) var reduced
-    final class Bridge: NSObject, WKNavigationDelegate {
+    final class CardView: WKWebView {
+        override var mouseDownCanMoveWindow: Bool { false }
+    }
+    final class Bridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        static let key = "axbroCrewOrder"
+        static let ids = ["codex","claude","agy","workbuddy","deepseek"]
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, message.name == "saveOrder",
+                  let order = message.body as? [String], order.count == Self.ids.count,
+                  Set(order) == Set(Self.ids) else { return }
+            UserDefaults.standard.set(order, forKey: Self.key)
+        }
+
         var ready = false
         var script = ""
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -103,7 +116,14 @@ struct CrewStrip: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        let view = WKWebView(frame:.zero,configuration:config)
+        let controller = config.userContentController
+        controller.add(context.coordinator, name: "saveOrder")
+        let order = UserDefaults.standard.stringArray(forKey: Bridge.key) ?? Bridge.ids
+        if let data = try? JSONEncoder().encode(order), let json = String(data:data, encoding:.utf8) {
+            controller.addUserScript(WKUserScript(source: "window.initialCrewOrder = \(json);",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        let view = CardView(frame:.zero,configuration:config)
         view.setValue(false,forKey:"drawsBackground")
         view.navigationDelegate = context.coordinator
         if let url = Bundle.main.url(forResource:"Crew",withExtension:"html"), let html = try? String(contentsOf:url) {

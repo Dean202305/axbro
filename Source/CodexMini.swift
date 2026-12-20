@@ -172,7 +172,9 @@ final class Telemetry: ObservableObject {
                     let line = Data(self.buffer[..<newline])
                     self.buffer.removeSubrange(...newline)
                     if let snapshot = try? JSONDecoder().decode(Snapshot.self, from: line) {
-                        self.snapshot = snapshot
+                        if snapshot.usage == nil, self.snapshot.usage != nil, snapshot.usageState != "signedOut" {
+                            self.snapshot = Snapshot(usage:self.snapshot.usage, usageUpdatedAt:self.snapshot.usageUpdatedAt, usageState:"stale",usageMessage:"正在重新同步",tasks:snapshot.tasks)
+                        } else { self.snapshot = snapshot }
                         let window = snapshot.usage?.mainWindow
                         let remaining = window.flatMap { $0.usedPercent.isFinite && $0.usedPercent >= 0 && $0.usedPercent <= 100 ? $0.remaining : nil }
                         let events = self.reminders.observe(remaining: remaining, resetAt: window?.resetsAt,
@@ -332,25 +334,7 @@ struct PanelBackdrop: View {
     var body: some View {
         ZStack {
             if model.backgroundTransparency > 0 { FrostedPanelBackdrop() }
-            if model.weatherEnabled {
-                if model.backgroundTransparency >= 0.5 {
-                    Color(red: 0.065, green: 0.085, blue: 0.115).opacity(1 - model.backgroundTransparency)
-                } else {
-                    WeatherBackdrop(reading: weather.reading, now: model.now, opacity: 1 - model.backgroundTransparency, showsArtwork: showsWeatherIcon)
-                }
-                if showsWeatherIcon {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            WeatherBadge(reading: weather.reading, now: model.now)
-                                .padding(.top, 32).padding(.trailing, 5)
-                        }
-                        Spacer()
-                    }
-                }
-            } else {
-                Color(red: 0.08, green: 0.12, blue: 0.17).opacity(1 - model.backgroundTransparency)
-            }
+            Color(red: 0.065, green: 0.085, blue: 0.115).opacity(1 - model.backgroundTransparency)
         }.allowsHitTesting(false)
     }
 }
@@ -388,10 +372,29 @@ struct Dashboard: View {
     private var updated: String {
         guard let timestamp = snapshot.usageUpdatedAt else { return snapshot.usageState == "loading" ? "连接中" : "暂无数据" }
         let elapsed = max(0, Int(model.now.timeIntervalSince1970 - timestamp))
-        if stale { return "上次数据" }
+        if stale { return "上次 " + Date(timeIntervalSince1970:timestamp).formatted(.dateTime.hour().minute().second()) }
         return elapsed < 5 ? "刚刚更新" : "\(elapsed) 秒前更新"
     }
 
+    @ViewBuilder private var quotaDetails: some View {
+                if let usage = snapshot.usage {
+                    ForEach(usage.windows.indices,id: \.self) { idx in
+                        let w = usage.windows[idx]
+                        HStack(spacing:5) {
+                            Text(w.label.replacingOccurrences(of:"用量",with:"")).foregroundColor(Palette.secondary)
+                            Text(w.percent).fontWeight(.bold).foregroundColor(stale ? Palette.secondary : w.remaining < 5 ? .red : w.remaining < 20 ? Palette.amber : Palette.green)
+                            Spacer(minLength:1)
+                            Text("重置 " + resetTime(w)).monospacedDigit()
+                        }.font(.system(size:11)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal,7).frame(height:20)
+                    }
+                }
+                HStack(spacing:4) {
+                    Text(snapshot.tasks.title)
+                    Spacer(minLength:1)
+                    Text(snapshot.usage?.allowed == false ? "常规额度暂不可用" : snapshot.usageMessage.isEmpty ? "接口 · "+updated : snapshot.usageMessage+" · "+updated)
+                        .foregroundColor(stale ? Palette.amber : Palette.secondary)
+                }.font(.system(size:10)).padding(.horizontal,7).lineLimit(2).minimumScaleFactor(0.8).frame(minHeight:17)
+    }
     private var currentDate: String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -485,10 +488,7 @@ struct Dashboard: View {
                 }.font(.system(size:10.5)).lineLimit(1).minimumScaleFactor(0.8)
                  .padding(.horizontal,8).frame(height:24).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:7))
                  .help("下次重置 " + resetTime(snapshot.usage?.mainWindow))
-                if !snapshot.usageMessage.isEmpty || snapshot.usage?.allowed == false {
-                    Text(snapshot.usageMessage.isEmpty ? "常规额度暂不可用" : snapshot.usageMessage)
-                        .font(.system(size:10)).foregroundColor(Palette.amber).fixedSize(horizontal:false,vertical:true)
-                }
+                quotaDetails
             }
             HStack(spacing:4) {
                 if model.weatherEnabled {
@@ -497,12 +497,8 @@ struct Dashboard: View {
                     Text(weatherTitle+" "+presentation.label).font(.system(size:10)).lineLimit(1).minimumScaleFactor(0.75).help(weatherDetail)
                 }
                 Spacer(minLength:2)
-                if multi && model.codexRunning {
-                    Text("重置 " + resetTime(snapshot.usage?.mainWindow)).font(.system(size:10)).foregroundColor(Palette.secondary)
-                    Spacer(minLength:2)
-                }
                 Button { model.showEnvironment?() } label: {
-                    Text(environment.needsAccess && environment.active.contains(where:{$0.id != "codex"}) ? "桌面采样待授权" : (model.codexRunning ? updated : "工具与额度"))
+                    Text(environment.needsAccess && environment.active.contains(where:{$0.id != "codex"}) ? "额度助手待授权" : "工具与额度")
                     .font(.system(size:9.5)).lineLimit(1).foregroundColor(Palette.secondary)
                 }.buttonStyle(.plain).help("查看各应用额度、重置时间和采样状态")
                 Button { model.refresh() } label: {
@@ -641,12 +637,12 @@ struct AIEnvironmentView: View {
                 detail(tool.running ? (environment.setup[tool.id] ?? "等待自动检测") : "应用未运行")
             }
             if tool.running && environment.needsAccess {
-                Button("允许 axbro 读取桌面额度…") {
+                Button("授权 axbro 额度助手…") {
                     if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                detail("需 macOS 辅助功能权限，授权后自动刷新。")
+                detail("请开启「axbro 额度助手」的辅助功能权限。")
             }
         default:
             detail(tool.provider.guide)
@@ -730,7 +726,7 @@ struct SettingsView: View {
                         Divider()
                     }
                     Group {
-                        Toggle("天气背景", isOn: $model.weatherEnabled).toggleStyle(.switch)
+                        Toggle("显示天气", isOn: $model.weatherEnabled).toggleStyle(.switch)
                         HStack {
                             Text("定位权限").foregroundColor(Palette.secondary)
                             Text(weather.authorizationMessage).lineLimit(1)
@@ -752,7 +748,7 @@ struct SettingsView: View {
                         }
                         Slider(value: $model.backgroundTransparency, in: 0...1)
                             .accessibilityLabel("背景通透度")
-                        Text("图标随天气与昼夜切换，透明度不改变图标。\n50% 及以上为简洁背景，低于 50% 为天气背景。\n所有页面共享毛玻璃及背景颜色。")
+                        Text("图标随天气与昼夜切换，透明度不改变图标。\n所有页面均使用纯色背景，不显示场景。\n所有页面共享毛玻璃及背景颜色。")
                             .font(.system(size: 10)).foregroundColor(Palette.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -982,7 +978,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         button.needsDisplay = true
         let freshness = indicator.showsStaleMarker ? "，上次数据" : ""
         let label = snapshot.usage?.mainWindow?.label ?? "剩余用量"
-        button.toolTip = "axbro · \(label)：\(indicator.percentText)\(freshness)\n\(snapshot.tasks.title)\n悬停或点击展开看板"
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm:ss"
+        let usage = snapshot.usage
+        let plan = usage?.planTitle ?? "—"
+        let credits = usage?.resetCount.map { String($0) } ?? "—"
+        let stamp = snapshot.usageUpdatedAt.map { formatter.string(from:Date(timeIntervalSince1970:$0)) } ?? "—"
+        let origin = snapshot.usageMessage.isEmpty ? "接口" : snapshot.usageMessage
+        var info: [String] = ["\(plan) · 可重置 \(credits) 次", "\(origin) · \(stamp)"]
+        for w in usage?.windows ?? [] {
+            let date = w.resetDate.map { formatter.string(from:$0) } ?? "—"
+            info.append("\(w.label) \(w.percent) · 重置 \(date)")
+        }
+        button.toolTip = "axbro · \(label)：\(indicator.percentText)\(freshness)\n\(snapshot.tasks.title)\n"+info.joined(separator:"\n")+"\n悬停或点击展开看板"
         button.setAccessibilityValue("Codex，剩余用量 \(indicator.percentText)\(freshness)，\(snapshot.tasks.title)")
     }
 
@@ -1259,7 +1267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.settingsPopover?.performClose(nil)
             self.soundPopover?.performClose(nil)
             panel.cancelOperation(nil)
-            self.writeSmokeResult(["passed": hovered && pinned && floating && survivesOutside && retainsPosition && restored && soundListOpened && settingsOpened && settingsStaysOpen && !panel.isVisible && abs(size.width-self.model.crewWidth)<1 && (220...300).contains(size.height) && clockTicks && menuWired && statusIconVisible,
+            self.writeSmokeResult(["passed": hovered && pinned && floating && survivesOutside && retainsPosition && restored && soundListOpened && settingsOpened && settingsStaysOpen && !panel.isVisible && abs(size.width-self.model.crewWidth)<1 && (220...360).contains(size.height) && clockTicks && menuWired && statusIconVisible,
                                    "hoverExpanded": hovered, "clickPinned": pinned,
                                    "desktopFloating": floating, "survivesOutsideClick": survivesOutside,
                                    "positionSurvivesRefresh": retainsPosition, "restoredToMenuBar": restored,

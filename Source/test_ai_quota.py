@@ -11,6 +11,11 @@ import ai_quota as quota
 
 
 class ClaudeTests(unittest.TestCase):
+    def test_agy_tsv_without_heading(self):
+        rows = quota.agy_rows("Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-21T02:16:55Z")
+        self.assertEqual([r['remaining'] for r in rows], ['0%'])
+        self.assertEqual(quota.agy_rows("Group\tWeekly Limit Remaining\t101%\t2026-12-21T02:16:55Z"), [])
+
     def test_capture_keeps_only_official_quota_summary(self):
         data = {'transcript_path': '/not-for-export', 'rate_limits': {
             'five_hour': {'used_percentage': 25, 'resets_at': 1890000000, 'unrelated': 'discard'},
