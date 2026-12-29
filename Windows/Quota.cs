@@ -85,7 +85,7 @@ static class Quota
                 await p.StandardInput.WriteLineAsync(request);
                 while(await p.StandardOutput.ReadLineAsync(timeout.Token) is string line) {
                     var msg=JsonNode.Parse(line);
-                    if(msg?["id"]?.ToString()==id) return msg["result"]??throw new InvalidDataException();
+                    if(msg?["id"]?.ToString()==id.ToString()) return msg["result"]??throw new InvalidDataException();
                 }
                 throw new EndOfStreamException();
             }
@@ -130,6 +130,12 @@ static class Quota
                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button))));
         var labels=nodes.Cast<AutomationElement>().Take(1800).Select(n=>n.Current.Name.Trim())
             .Where(s=>s.Length is >0 and <100).ToArray();
-        return ParseUI(id,labels);
+        var buttons=nodes.Cast<AutomationElement>().Take(1800)
+            .Where(n=>n.Current.ControlType==ControlType.Button)
+            .Select(n=>n.Current.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool? working=buttons.Overlaps(new[]{"停止生成","停止响应","停止回复","停止任务","停止运行","停止输出",
+            "Stop generating","Stop response","Stop generation","Stop streaming","Stop agent","Cancel generation"}) ? true :
+            buttons.Overlaps(new[]{"发送","发送消息","Send","Send message","Send prompt","Submit prompt"}) ? false : null;
+        return (id=="codex"?Missing(id):ParseUI(id,labels)) with { working=working };
     }
 }

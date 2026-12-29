@@ -135,7 +135,12 @@ sealed class Dashboard : Form
 
     static async Task<Card> Read(string id,IntPtr handle,string? path)
     {
-        try { return id=="codex"?await Quota.Codex(path):Quota.ReadUI(id,handle); }
+        try {
+            if(id!="codex") return Quota.ReadUI(id,handle);
+            var card=await Quota.Codex(path);
+            try { return card with { working=Quota.ReadUI(id,handle).working }; }
+            catch { return card; }
+        }
         catch { return Quota.Missing(id,id=="codex"?"检查登录或连接":"暂时无法读取"); }
     }
     async Task RefreshData()

@@ -10,10 +10,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
       - run: dotnet publish Windows/axbro.csproj -c Release -r win-x64 --self-contained true -o dist
@@ -25,7 +25,7 @@ jobs:
           Get-Content test-result.txt
           if ($p.ExitCode -ne 0) { throw 'Test failed' }
           Remove-Item dist/*.pdb -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: axbro-windows-x64
           path: dist/
