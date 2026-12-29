@@ -14,6 +14,13 @@ static class Background
 {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
+    [StructLayout(LayoutKind.Sequential)] struct LastInput {public uint size,time;}
+    static uint? InputTime(){
+        var info=new LastInput{size=(uint)Marshal.SizeOf<LastInput>()};
+        return GetLastInputInfo(ref info)?info.time:null;
+    }
     static bool Safe(IntPtr handle,int pid){
         GetWindowThreadProcessId(GetForegroundWindow(),out var current);
         GetWindowThreadProcessId(handle,out var owner);
@@ -46,7 +53,11 @@ static class Background
     public static Card Probe(string id,IntPtr handle,bool navigate,bool fixture=false){
         var root=AutomationElement.FromHandle(handle);
         int pid=root.Current.ProcessId;
-        bool Eligible()=>fixture?pid==Environment.ProcessId:Safe(handle,pid);
+        IntPtr prior=IntPtr.Zero;
+        uint? stamp=null;
+        bool started=false;
+        bool FocusedByProbe()=>started&&stamp!=null&&GetForegroundWindow()==handle&&InputTime()==stamp;
+        bool Eligible()=>fixture?pid==Environment.ProcessId:Safe(handle,pid)||FocusedByProbe();
         var first=Quota.ReadUI(id,handle);
         if(!first.stale||first.caption=="等待登录"||!navigate||!Eligible())return first;
         string[] open=id switch {
@@ -65,7 +76,10 @@ static class Background
         var before=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button))
             .Cast<AutomationElement>().Where(x=>x.Current.Name is "Close" or "关闭")
             .Select(x=>string.Join(".",x.GetRuntimeId())).ToHashSet();
+        prior=GetForegroundWindow();
+        stamp=InputTime();
         if(!Press(entry,Eligible))return first;
+        started=!fixture&&prior!=IntPtr.Zero&&prior!=handle;
         bool settingsMenu=id=="deepseek"&&entry.Current.Name is ("账号菜单" or "Account menu");
         bool selected=false;
         AutomationElement? close=null;
@@ -98,6 +112,7 @@ static class Background
                     &&((ExpandCollapsePattern)e).Current.ExpandCollapseState==ExpandCollapseState.Expanded)
                     ((ExpandCollapsePattern)e).Collapse();
             } catch(ElementNotAvailableException){}
+            finally { if(FocusedByProbe())SetForegroundWindow(prior); }
         }
     }
 
