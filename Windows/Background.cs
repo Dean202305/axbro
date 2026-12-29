@@ -57,6 +57,11 @@ static class Background
         uint? stamp=null;
         bool started=false;
         bool FocusedByProbe()=>started&&stamp!=null&&GetForegroundWindow()==handle&&InputTime()==stamp;
+        void Trace(string state){
+            if(id!="deepseek"||fixture||!Environment.GetCommandLineArgs().Contains("--verify-live"))return;
+            try {File.AppendAllText(Path.Combine(Dashboard.Folder,"verify","navigation.log"),
+                $"{DateTime.UtcNow:O} {state} focus={GetForegroundWindow()==handle} inputChanged={stamp!=InputTime()}\n");}catch(IOException){}
+        }
         bool Eligible()=>fixture?pid==Environment.ProcessId:Safe(handle,pid)||FocusedByProbe();
         var first=Quota.ReadUI(id,handle);
         if(!first.stale||first.caption=="等待登录"||!navigate||!Eligible())return first;
@@ -73,22 +78,28 @@ static class Background
         };
         var entry=Find(root,open);
         if(entry==null||tab.Length>0&&Find(root,tab)!=null)return first;
+        bool settingsMenu=id=="deepseek"&&entry.Current.Name is ("账号菜单" or "Account menu");
+        if(settingsMenu&&Find(root,new[]{"账号与余额","Account & balance","Account and balance"})!=null)return first;
         var before=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button))
             .Cast<AutomationElement>().Where(x=>x.Current.Name is "Close" or "关闭")
             .Select(x=>string.Join(".",x.GetRuntimeId())).ToHashSet();
         prior=GetForegroundWindow();
         stamp=InputTime();
-        if(!Press(entry,Eligible))return first;
+        if(!Press(entry,Eligible)){Trace("entry unavailable");return first;}
         started=!fixture&&prior!=IntPtr.Zero&&prior!=handle;
-        bool settingsMenu=id=="deepseek"&&entry.Current.Name is ("账号菜单" or "Account menu");
+        Trace("entry opened");
         bool selected=false;
         AutomationElement? close=null;
         try{
             for(int i=0;i<8&&Eligible();i++){
-                Thread.Sleep(320);
+                Thread.Sleep(settingsMenu?90:320);
                 if(!Eligible())break;
                 if(settingsMenu){
-                    if(Press(Find(root,new[]{"设置","Settings"}),Eligible))settingsMenu=false;
+                    var settings=root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"设置"))
+                        ??root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"Settings"));
+                    if(settings!=null&&settings.Current.ControlType==ControlType.MenuItem&&Press(settings,Eligible)){
+                        settingsMenu=false;Trace("settings opened");
+                    }
                     continue;
                 }
                 if(close==null){
@@ -102,7 +113,7 @@ static class Background
                     if(link!=null&&close!=null) selected=Press(link,Eligible);
                 }
                 var sample=Quota.ReadUI(id,handle);
-                if(!sample.stale)return sample with {working=first.working};
+                if(!sample.stale){Trace("sample");return sample with {working=first.working};}
             }
             return first;
         } finally {
@@ -112,7 +123,10 @@ static class Background
                     &&((ExpandCollapsePattern)e).Current.ExpandCollapseState==ExpandCollapseState.Expanded)
                     ((ExpandCollapsePattern)e).Collapse();
             } catch(ElementNotAvailableException){}
-            finally { if(FocusedByProbe())SetForegroundWindow(prior); }
+            finally {
+                if(FocusedByProbe())SetForegroundWindow(prior);
+                Trace("done");
+            }
         }
     }
 
