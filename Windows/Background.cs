@@ -20,8 +20,9 @@ static class Background
         return owner==pid&&current!=pid;
     }
     static AutomationElement? Find(AutomationElement root,string[] names){
-        var labels=new OrCondition(names.Select(n=>(Condition)new PropertyCondition(AutomationElement.NameProperty,n))
-            .Append(new PropertyCondition(AutomationElement.NameProperty,names[0])).ToArray());
+        var labels=new OrCondition(names.SelectMany(n=>new Condition[]{
+            new PropertyCondition(AutomationElement.NameProperty,n,PropertyConditionFlags.IgnoreCase),
+            new PropertyCondition(AutomationElement.AutomationIdProperty,n,PropertyConditionFlags.IgnoreCase)}).ToArray());
         var types=new[]{ControlType.Button,ControlType.MenuItem,ControlType.TabItem,ControlType.Hyperlink,ControlType.ComboBox};
         var filter=new OrCondition(types.Select(t=>(Condition)new PropertyCondition(AutomationElement.ControlTypeProperty,t)).ToArray());
         return root.FindFirst(TreeScope.Descendants,new AndCondition(labels,filter,new PropertyCondition(AutomationElement.IsEnabledProperty,true)));
@@ -50,9 +51,9 @@ static class Background
         if(!first.stale||!navigate||!Eligible())return first;
         string[] open=id switch {
             "claude"=>new[]{"Settings","Settings…","Settings...","设置","设置…"},
-            "agy"=>new[]{"Settings","设置","Open Settings"},
+            "agy"=>new[]{"Settings","设置","Open Settings","settings-button","settingsButton"},
             "deepseek"=>new[]{"已连接","Connected","账户余额","Account balance"},
-            _=>new[]{"账户菜单","账号菜单","用户菜单","个人中心","用户中心","个人头像","Account menu","Profile","User menu","Account"}
+            _=>new[]{"账户菜单","账号菜单","用户菜单","个人中心","用户中心","个人头像","Account menu","Profile","User menu","Account","account-menu","profile-button","avatar-button"}
         };
         string[] tab=id switch {
             "claude"=>new[]{"Usage","用量","使用量","使用情况"},
@@ -87,7 +88,7 @@ static class Background
             return first;
         } finally {
             try {
-                if(Eligible()&&close!=null&&(selected||tab.Length==0))Press(close,Eligible);
+                if(Eligible()&&close!=null)Press(close,Eligible);
                 else if(Eligible()&&entry.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out var e)
                     &&((ExpandCollapsePattern)e).Current.ExpandCollapseState==ExpandCollapseState.Expanded)
                     ((ExpandCollapsePattern)e).Collapse();

@@ -117,8 +117,10 @@ static class Follow
 {
     const string Run=@"Software\Microsoft\Windows\CurrentVersion\Run";
     public static bool Running(){
+        using var current=Process.GetCurrentProcess();
+        int session=current.SessionId;
         foreach(var p in Process.GetProcessesByName("Codex"))using(p){
-            try { if(p.SessionId==Process.GetCurrentProcess().SessionId&&p.MainWindowHandle!=IntPtr.Zero)return true; }
+            try { if(p.SessionId==session&&p.MainWindowHandle!=IntPtr.Zero)return true; }
             catch {}
         }
         return false;
@@ -129,14 +131,17 @@ static class Follow
         key.SetValue("axbro","\""+Application.ExecutablePath+"\" --watch");
         Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--watch"){UseShellExecute=false});
     }
-    public static async Task Watch(){
+    public static async Task Monitor(Func<bool> enabled,Func<bool> running,Action launch,int interval){
         bool previous=false;
-        while(Options.Load().Follow){
-            var active=Running();
-            if(active&&!previous)Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--linked"){UseShellExecute=false});
+        while(enabled()){
+            var active=running();
+            if(active&&!previous)launch();
             previous=active;
-            await Task.Delay(3000);
+            await Task.Delay(interval);
         }
     }
+    public static Task Watch()=>Monitor(()=>Options.Load().Follow,Running,
+        ()=>Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--linked"){UseShellExecute=false}),3000);
     public static bool ShouldClose(bool follow,bool seen,int misses)=>follow&&seen&&misses>=3;
 }
+

@@ -11,6 +11,10 @@ static class ServiceTests
     public static async Task Run(){
         Check(Weather.Describe(0,false)!=Weather.Describe(0,true)&&Weather.Describe(95,false).Contains("雷"),"weather");
         Check(Follow.ShouldClose(true,true,3)&&!Follow.ShouldClose(true,false,4)&&!Follow.ShouldClose(false,true,3),"lifecycle");
+        var states=new Queue<bool>(new[]{false,true,true,false,true,true});
+        int launches=0;
+        await Follow.Monitor(()=>states.Count>0,()=>states.Dequeue(),()=>launches++,5);
+        Check(launches==2,"watcher launch edges");
         var calls=new List<bool>();
         var opt=new Options();
         var alarms=new Alerts(opt,calls.Add);
@@ -23,6 +27,15 @@ static class ServiceTests
         var wb=new Card("workbuddy","WorkBuddy","99","");
         Check(alarms.Sample(wb,310).energy==9.9,"points");
         alarms.Sample(wb,320);Check(calls.Count==3,"threshold repeat");
+        var now=DateTime.UtcNow;
+        var old=Dashboard.Cached(wb,now.AddSeconds(-61),now,null);
+        Check(old.stale&&old.amount=="99"&&Dashboard.Cached(wb,now.AddMinutes(-6),now,null).amount=="—","expire");
+        alarms.Sample(wb with {amount="102"},330);
+        alarms.Sample(old,340);
+        Check(calls.Count==3,"no stale alarms");
+        opt.Sounds=false;
+        alarms.Sample(wb,350);
+        Check(calls.Count==3,"silent");
         Check(Background.AgyResult("Pro\tWeekly Limit Remaining\t42%\t2099-01-01T00:00:00Z")?.percent==42,"agy");
         foreach(var id in new[]{"workbuddy","deepseek","claude","agy"})await Fixture(id);
     }

@@ -58,6 +58,7 @@ sealed partial class Dashboard : Form
     public Dashboard(bool testing)
     {
         test=testing;
+        seen=!testing&&Environment.GetCommandLineArgs().Contains("--linked");
         opt=test?new():Options.Load();
         alerts=new Alerts(opt,reset=>{Save();Options.Play(reset?opt.Reset:opt.Low,reset);});
         Text="axbro";
@@ -144,7 +145,9 @@ sealed partial class Dashboard : Form
     {
         try {
             if(id!="codex"){
-                var ui=Background.Probe(id,handle,navigate);
+                Card ui;
+                try {ui=Background.Probe(id,handle,navigate);}
+                catch {ui=Quota.Missing(id,"后台读取受限");}
                 if(ui.stale&&navigate&&id=="agy"){
                     var cli=await Background.Agy();
                     if(cli!=null)return cli with {working=ui.working};
@@ -156,6 +159,13 @@ sealed partial class Dashboard : Form
             catch { return card; }
         }
         catch { return Quota.Missing(id,id=="codex"?"检查登录或连接":"暂时无法读取"); }
+    }
+    internal static Card Cached(Card value,DateTime at,DateTime now,bool? working){
+        var age=(now-at).TotalSeconds;
+        bool stale=age<0||age>(value.id switch {"claude"=>150,"codex"=>20,"deepseek"=>35,_=>60})
+            ||value.resetAt<=new DateTimeOffset(now).ToUnixTimeSeconds();
+        if(age>300)return Quota.Missing(value.id);
+        return value with {stale=stale,working=working,detail=value.detail+" · "+at.ToLocalTime().ToString("HH:mm:ss")+" 采样"};
     }
     async Task RefreshData()
     {
@@ -191,17 +201,16 @@ sealed partial class Dashboard : Form
                 if(pending[id].IsCompleted){
                     result=pending[id].Result;
                     pending.Remove(id);
+                    if(result.caption=="等待连接"){cache.Remove(id);return result;}
                     if(!result.stale){
                         cache[id]=(result,DateTime.UtcNow);
                         return result;
                     }
                 }
                 if(!cache.TryGetValue(id,out var old))return result;
-                var age=(DateTime.UtcNow-old.at).TotalSeconds;
-                bool stale=age>(id switch {"claude"=>150,"codex"=>20,"deepseek"=>35,_=>60})
-                    ||old.card.resetAt<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                if(age>300){cache.Remove(id);return result;}
-                return old.card with {stale=stale,working=result.working,detail=old.card.detail+" · "+old.at.ToLocalTime().ToString("HH:mm:ss")+" 采样"};
+                var cached=Cached(old.card,old.at,DateTime.UtcNow,result.working);
+                if(cached.amount=="—"){cache.Remove(id);return result;}
+                return cached;
             }
             members=active.Keys.Select(Collect).ToArray();
             members=members.Select(m=>alerts.Sample(m,DateTimeOffset.UtcNow.ToUnixTimeSeconds())).ToArray();
