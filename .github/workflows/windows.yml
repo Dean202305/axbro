@@ -1,0 +1,32 @@
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ['Windows/**', 'Source/Crew.html', 'Source/Assets/AxbroLogo.png', '.github/workflows/windows.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet publish Windows/axbro.csproj -c Release -r win-x64 --self-contained true -o dist
+      - name: Test published app and render dashboard
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/axbro.exe -ArgumentList '--test' -PassThru
+          if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'Smoke test timed out' }
+          Get-Content test-result.txt
+          if ($p.ExitCode -ne 0) { throw 'Test failed' }
+          Remove-Item dist/*.pdb -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axbro-windows-x64
+          path: dist/
+          retention-days: 14

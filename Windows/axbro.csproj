@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <Version>1.31.0-preview.1</Version>
+    <Nullable>enable</Nullable>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <Content Include="../Source/Crew.html" Link="Crew.html" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="../Source/Assets/AxbroLogo.png" Link="AxbroLogo.png" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>
