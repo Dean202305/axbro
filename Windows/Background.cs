@@ -1,0 +1,125 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Threading;
+using System.Threading.Tasks;
+using System.IO;
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+static class Background
+{
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+    static bool Safe(IntPtr handle,int pid){
+        GetWindowThreadProcessId(GetForegroundWindow(),out var current);
+        GetWindowThreadProcessId(handle,out var owner);
+        return owner==pid&&current!=pid;
+    }
+    static AutomationElement? Find(AutomationElement root,string[] names){
+        var labels=new OrCondition(names.Select(n=>(Condition)new PropertyCondition(AutomationElement.NameProperty,n))
+            .Append(new PropertyCondition(AutomationElement.NameProperty,names[0])).ToArray());
+        var types=new[]{ControlType.Button,ControlType.MenuItem,ControlType.TabItem,ControlType.Hyperlink,ControlType.ComboBox};
+        var filter=new OrCondition(types.Select(t=>(Condition)new PropertyCondition(AutomationElement.ControlTypeProperty,t)).ToArray());
+        return root.FindFirst(TreeScope.Descendants,new AndCondition(labels,filter,new PropertyCondition(AutomationElement.IsEnabledProperty,true)));
+    }
+    static bool Press(AutomationElement? item,Func<bool> safe){
+        if(item==null||!safe())return false;
+        if(item.TryGetCurrentPattern(InvokePattern.Pattern,out var invoke)&&safe()){
+            ((InvokePattern)invoke).Invoke();return true;
+        }
+        if(item.TryGetCurrentPattern(SelectionItemPattern.Pattern,out var select)&&safe()){
+            ((SelectionItemPattern)select).Select();return true;
+        }
+        if(item.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out var expand)&&safe()){
+            var popup=(ExpandCollapsePattern)expand;
+            if(popup.Current.ExpandCollapseState==ExpandCollapseState.Collapsed){popup.Expand();return true;}
+        }
+        return false;
+    }
+
+    // Navigate only from the background. Never send input, activate windows or dismiss an existing dialog.
+    public static Card Probe(string id,IntPtr handle,bool navigate,bool fixture=false){
+        var root=AutomationElement.FromHandle(handle);
+        int pid=root.Current.ProcessId;
+        bool Eligible()=>fixture?pid==Environment.ProcessId:Safe(handle,pid);
+        var first=Quota.ReadUI(id,handle);
+        if(!first.stale||!navigate||!Eligible())return first;
+        string[] open=id switch {
+            "claude"=>new[]{"Settings","Settings…","Settings...","设置","设置…"},
+            "agy"=>new[]{"Settings","设置","Open Settings"},
+            "deepseek"=>new[]{"已连接","Connected","账户余额","Account balance"},
+            _=>new[]{"账户菜单","账号菜单","用户菜单","个人中心","用户中心","个人头像","Account menu","Profile","User menu","Account"}
+        };
+        string[] tab=id switch {
+            "claude"=>new[]{"Usage","用量","使用量","使用情况"},
+            "agy"=>new[]{"Models","模型","Models & Usage","模型与用量"},
+            _=>Array.Empty<string>()
+        };
+        var entry=Find(root,open);
+        if(entry==null||tab.Length>0&&Find(root,tab)!=null)return first;
+        var before=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button))
+            .Cast<AutomationElement>().Where(x=>x.Current.Name is "Close" or "关闭")
+            .Select(x=>string.Join(".",x.GetRuntimeId())).ToHashSet();
+        if(!Press(entry,Eligible))return first;
+        bool selected=false;
+        AutomationElement? close=null;
+        try{
+            for(int i=0;i<8&&Eligible();i++){
+                Thread.Sleep(320);
+                if(!Eligible())break;
+                if(close==null){
+                    var candidates=root.FindAll(TreeScope.Descendants,new AndCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
+                        new OrCondition(new PropertyCondition(AutomationElement.NameProperty,"Close"),new PropertyCondition(AutomationElement.NameProperty,"关闭"))));
+                    close=candidates.Cast<AutomationElement>().FirstOrDefault(x=>!before.Contains(string.Join(".",x.GetRuntimeId())));
+                }
+                if(!selected&&tab.Length>0){
+                    var link=Find(root,tab);
+                    if(link!=null&&close!=null) selected=Press(link,Eligible);
+                }
+                var sample=Quota.ReadUI(id,handle);
+                if(!sample.stale)return sample with {working=first.working};
+            }
+            return first;
+        } finally {
+            try {
+                if(Eligible()&&close!=null&&(selected||tab.Length==0))Press(close,Eligible);
+                else if(Eligible()&&entry.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out var e)
+                    &&((ExpandCollapsePattern)e).Current.ExpandCollapseState==ExpandCollapseState.Expanded)
+                    ((ExpandCollapsePattern)e).Collapse();
+            } catch(ElementNotAvailableException){}
+        }
+    }
+
+    public static Card? AgyResult(string text){
+        foreach(var line in text.Split('\n')){
+            var parts=line.Trim().Split('\t');
+            if(parts.Length!=4||!Regex.IsMatch(parts[1],@"^[\w -]+ Limit Remaining$")||
+                !Regex.IsMatch(parts[2],@"^\d{1,3}(\.\d+)?%$")||
+                !DateTimeOffset.TryParse(parts[3],out var reset)||reset<=DateTimeOffset.UtcNow)continue;
+            var n=double.Parse(parts[2][..^1],CultureInfo.InvariantCulture);
+            if(n<=100)return new("agy","Antigravity",parts[2],"CLI · "+parts[0],n,n,detail:"CLI 账户可能与桌面端不同");
+        }
+        return null;
+    }
+    public static async Task<Card?> Agy(){
+        var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var exe=new[]{Path.Combine(home,".gemini","antigravity-cli","bin","agy.exe"),Path.Combine(home,".local","bin","agy.exe")}
+            .FirstOrDefault(File.Exists);
+        if(exe==null)return null;
+        using var proc=new Process{StartInfo=new(exe,"usage"){CreateNoWindow=true,UseShellExecute=false,
+            RedirectStandardOutput=true,RedirectStandardInput=true,RedirectStandardError=true}};
+        proc.Start();
+        try{
+            proc.StandardInput.Close();
+            var output=proc.StandardOutput.ReadToEndAsync();
+            proc.BeginErrorReadLine();
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            return proc.ExitCode==0?AgyResult(await output):null;
+        } finally {if(!proc.HasExited)proc.Kill(true);}
+    }
+}

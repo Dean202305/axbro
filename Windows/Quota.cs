@@ -127,9 +127,10 @@ static class Quota
     {
         var root=AutomationElement.FromHandle(handle);
         var nodes=root.FindAll(TreeScope.Descendants,new AndCondition(
-            new PropertyCondition(AutomationElement.IsOffscreenProperty,false),
+            new PropertyCondition(AutomationElement.IsPasswordProperty,false),
             new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Text),
-                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button))));
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.MenuItem))));
         var labels=nodes.Cast<AutomationElement>().Take(1800).Select(n=>n.Current.Name.Trim())
             .Where(s=>s.Length is >0 and <100).ToArray();
         var buttons=nodes.Cast<AutomationElement>().Take(1800)
@@ -138,6 +139,10 @@ static class Quota
         bool? working=buttons.Overlaps(new[]{"停止生成","停止响应","停止回复","停止任务","停止运行","停止输出",
             "Stop generating","Stop response","Stop generation","Stop streaming","Stop agent","Cancel generation"}) ? true :
             buttons.Overlaps(new[]{"发送","发送消息","Send","Send message","Send prompt","Submit prompt"}) ? false : null;
+        if(id=="claude"&&labels.Any(s=>s is "Free plan" or "Free 套餐")&&labels.Any(s=>s is "Billing" or "账单" or "Usage" or "用量"))
+            return new(id,Names[id],"Free","未提供比例",working:working);
+        if(id=="deepseek"&&!buttons.Overlaps(new[]{"Connected","已连接","Account balance","账户余额"}))
+            return Missing(id,"等待连接") with {working=working};
         return (id=="codex"?Missing(id):ParseUI(id,labels)) with { working=working };
     }
 }

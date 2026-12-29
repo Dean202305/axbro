@@ -21,6 +21,9 @@ sealed partial class Dashboard : Form
     readonly Timer timer=new(){Interval=5000};
     readonly Label status=new(){Dock=DockStyle.Bottom,Height=34,TextAlign=ContentAlignment.MiddleCenter,AutoEllipsis=true};
     readonly Dictionary<string,Task<Card>> pending=new();
+    readonly Dictionary<string,IntPtr> handles=new();
+    readonly Dictionary<string,(Card card,DateTime at)> cache=new();
+    readonly Dictionary<string,DateTime> next=new();
     readonly bool test;
     bool refreshing,exit,ready;
     string orderPath=>Path.Combine(Folder,"order.json");
@@ -74,7 +77,7 @@ sealed partial class Dashboard : Form
         var pin=new ToolStripMenuItem("固定在桌面"){CheckOnClick=true};
         pin.CheckedChanged+=(_,_)=>TopMost=pin.Checked;
         menu.Items.Add(pin);
-        menu.Items.Add("刷新",null,async (_,_)=>await RefreshData());
+        menu.Items.Add("刷新",null,async (_,_)=>{next.Clear();await RefreshData();});
         Setup(menu,pin);
         menu.Items.Add("退出",null,(_,_)=>{exit=true;Close();});
         tray.ContextMenuStrip=menu;
@@ -137,10 +140,17 @@ sealed partial class Dashboard : Form
         await view.ExecuteScriptAsync(script);
     }
 
-    static async Task<Card> Read(string id,IntPtr handle,string? path)
+    async Task<Card> Read(string id,IntPtr handle,string? path,bool navigate)
     {
         try {
-            if(id!="codex") return Quota.ReadUI(id,handle);
+            if(id!="codex"){
+                var ui=Background.Probe(id,handle,navigate);
+                if(ui.stale&&navigate&&id=="agy"){
+                    var cli=await Background.Agy();
+                    if(cli!=null)return cli with {working=ui.working};
+                }
+                return ui;
+            }
             var card=await Quota.Codex(path);
             try { return card with { working=Quota.ReadUI(id,handle).working }; }
             catch { return card; }
@@ -163,13 +173,37 @@ sealed partial class Dashboard : Form
             }
             if(active.ContainsKey("codex")){seen=true;misses=0;}else misses++;
             if(Follow.ShouldClose(opt.Follow,seen,misses)){exit=true;Close();return;}
-            foreach(var (id,(handle,path)) in active)
-                if(!pending.ContainsKey(id)) pending[id]=Task.Run(()=>Read(id,handle,path));
-            var work=active.Keys.Select(id=>pending[id]).ToArray();
-            await Task.WhenAny(Task.WhenAll(work),Task.Delay(2500));
+            foreach(var id in handles.Keys.ToArray()){
+                if(active.TryGetValue(id,out var pair)&&handles[id]==pair.handle)continue;
+                handles.Remove(id);pending.Remove(id);next.Remove(id);cache.Remove(id);
+            }
+            foreach(var (id,(handle,path)) in active){
+                handles[id]=handle;
+                if(pending.ContainsKey(id))continue;
+                bool navigate=!next.TryGetValue(id,out var due)||DateTime.UtcNow>=due;
+                if(navigate)next[id]=DateTime.UtcNow.AddSeconds(id switch {"claude"=>120,"deepseek"=>15,_=>30});
+                pending[id]=Task.Run(()=>Read(id,handle,path,navigate));
+            }
+            await Task.WhenAny(Task.WhenAll(pending.Values),Task.Delay(1800));
             if(exit||IsDisposed)return;
-            members=active.Keys.Select(id=>pending[id].IsCompletedSuccessfully?pending[id].Result:Quota.Missing(id,"正在读取")).ToArray();
-            foreach(var key in pending.Keys.Where(k=>pending[k].IsCompleted).ToArray()) pending.Remove(key);
+            Card Collect(string id){
+                Card result=Quota.Missing(id,"正在读取");
+                if(pending[id].IsCompleted){
+                    result=pending[id].Result;
+                    pending.Remove(id);
+                    if(!result.stale){
+                        cache[id]=(result,DateTime.UtcNow);
+                        return result;
+                    }
+                }
+                if(!cache.TryGetValue(id,out var old))return result;
+                var age=(DateTime.UtcNow-old.at).TotalSeconds;
+                bool stale=age>(id switch {"claude"=>150,"codex"=>20,"deepseek"=>35,_=>60})
+                    ||old.card.resetAt<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if(age>300){cache.Remove(id);return result;}
+                return old.card with {stale=stale,working=result.working,detail=old.card.detail+" · "+old.at.ToLocalTime().ToString("HH:mm:ss")+" 采样"};
+            }
+            members=active.Keys.Select(Collect).ToArray();
             members=members.Select(m=>alerts.Sample(m,DateTimeOffset.UtcNow.ToUnixTimeSeconds())).ToArray();
             var codex=members.FirstOrDefault(m=>m.id=="codex");
             SetIcon(codex??members.FirstOrDefault());
@@ -198,7 +232,8 @@ sealed partial class Dashboard : Form
         members=new[]{c};
         await Render();
         Check(await view.ExecuteScriptAsync("document.querySelectorAll('.tile').length")=="1","remove");
-        File.WriteAllText("test-result.txt","PASS quota fixtures, tray icon and WebView2 rendering 5 -> 1");
+        await ServiceTests.Run();
+        File.WriteAllText("test-result.txt","PASS weather, alerts, lifecycle, UI Automation fixtures, quota fixtures, tray icon and WebView2 rendering 5 -> 1");
     }
     [STAThread] static void Main(string[] args)
     {
