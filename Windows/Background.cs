@@ -56,13 +56,23 @@ static class Background
         IntPtr prior=IntPtr.Zero;
         uint? stamp=null;
         bool started=false;
-        bool FocusedByProbe()=>started&&stamp!=null&&GetForegroundWindow()==handle&&InputTime()==stamp;
+        bool FocusedByProbe(){
+            if(!started||stamp==null||InputTime()!=stamp)return false;
+            GetWindowThreadProcessId(GetForegroundWindow(),out var foreground);
+            GetWindowThreadProcessId(handle,out var owner);
+            return foreground==pid&&owner==pid;
+        }
         void Trace(string state){
             if(id!="deepseek"||fixture||!Environment.GetCommandLineArgs().Contains("--verify-live"))return;
             try {File.AppendAllText(Path.Combine(Dashboard.Folder,"verify","navigation.log"),
-                $"{DateTime.UtcNow:O} {state} focus={GetForegroundWindow()==handle} inputChanged={stamp!=InputTime()}\n");}catch(IOException){}
+                $"{DateTime.UtcNow:O} {state} ownFocus={FocusedByProbe()} eligible={Eligible()} inputChanged={stamp!=InputTime()}\n");}catch(IOException){}
         }
-        bool Eligible()=>fixture?pid==Environment.ProcessId:Safe(handle,pid)||FocusedByProbe();
+        bool Eligible(){
+            if(fixture)return pid==Environment.ProcessId;
+            if(!started)return Safe(handle,pid);
+            GetWindowThreadProcessId(handle,out var owner);
+            return owner==pid&&(Safe(handle,pid)||FocusedByProbe());
+        }
         var first=Quota.ReadUI(id,handle);
         if(!first.stale||first.caption=="等待登录"||!navigate||!Eligible())return first;
         string[] open=id switch {
@@ -91,9 +101,9 @@ static class Background
         bool selected=false;
         AutomationElement? close=null;
         try{
-            for(int i=0;i<8&&Eligible();i++){
+            for(int i=0;i<8;i++){
                 Thread.Sleep(settingsMenu?90:320);
-                if(!Eligible())break;
+                if(!Eligible()){Trace("user intervention");break;}
                 if(settingsMenu){
                     var settings=root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"设置"))
                         ??root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"Settings"));
