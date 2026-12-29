@@ -12,9 +12,9 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 
-sealed class Dashboard : Form
+sealed partial class Dashboard : Form
 {
-    static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"axbro");
+    internal static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"axbro");
     static string Asset(string file)=>Path.Combine(AppContext.BaseDirectory,file);
     readonly WebView2 view=new(){Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(23,32,46)};
     readonly NotifyIcon tray=new();
@@ -55,23 +55,27 @@ sealed class Dashboard : Form
     public Dashboard(bool testing)
     {
         test=testing;
+        opt=test?new():Options.Load();
+        alerts=new Alerts(opt,reset=>{Save();Options.Play(reset?opt.Reset:opt.Low,reset);});
         Text="axbro";
         BackColor=Color.FromArgb(23,32,46);
         ForeColor=Color.White;
         StartPosition=FormStartPosition.Manual;
         FormBorderStyle=FormBorderStyle.FixedToolWindow;
         ShowInTaskbar=false;
-        ClientSize=new Size(600,210);
+        ClientSize=new Size(600,244);
         var area=Screen.PrimaryScreen!.WorkingArea;
         Location=new Point(area.Right-Width-14,area.Bottom-Height-14);
         Controls.Add(view);
         Controls.Add(status);
+        Controls.Add(header);
         var menu=new ContextMenuStrip();
         menu.Items.Add("打开看板",null,(_,_)=>Reveal());
         var pin=new ToolStripMenuItem("固定在桌面"){CheckOnClick=true};
         pin.CheckedChanged+=(_,_)=>TopMost=pin.Checked;
         menu.Items.Add(pin);
         menu.Items.Add("刷新",null,async (_,_)=>await RefreshData());
+        Setup(menu,pin);
         menu.Items.Add("退出",null,(_,_)=>{exit=true;Close();});
         tray.ContextMenuStrip=menu;
         tray.MouseClick+=(_,e)=>{if(e.Button==MouseButtons.Left) Reveal();};
@@ -157,6 +161,8 @@ sealed class Dashboard : Form
                     active[id]=(handle,id=="codex"?process.MainModule?.FileName:null);
                 } catch(Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception){}
             }
+            if(active.ContainsKey("codex")){seen=true;misses=0;}else misses++;
+            if(Follow.ShouldClose(opt.Follow,seen,misses)){exit=true;Close();return;}
             foreach(var (id,(handle,path)) in active)
                 if(!pending.ContainsKey(id)) pending[id]=Task.Run(()=>Read(id,handle,path));
             var work=active.Keys.Select(id=>pending[id]).ToArray();
@@ -164,6 +170,7 @@ sealed class Dashboard : Form
             if(exit||IsDisposed)return;
             members=active.Keys.Select(id=>pending[id].IsCompletedSuccessfully?pending[id].Result:Quota.Missing(id,"正在读取")).ToArray();
             foreach(var key in pending.Keys.Where(k=>pending[k].IsCompleted).ToArray()) pending.Remove(key);
+            members=members.Select(m=>alerts.Sample(m,DateTimeOffset.UtcNow.ToUnixTimeSeconds())).ToArray();
             var codex=members.FirstOrDefault(m=>m.id=="codex");
             SetIcon(codex??members.FirstOrDefault());
             status.Text=members.Length==0?"打开 Codex、Claude、Antigravity、WorkBuddy 或 DeepSeek Harness":
@@ -195,6 +202,11 @@ sealed class Dashboard : Form
     }
     [STAThread] static void Main(string[] args)
     {
+        if(args.Contains("--watch")){
+            using var watcher=new System.Threading.Mutex(true,"axbro.watch",out var own);
+            if(own)Follow.Watch().GetAwaiter().GetResult();
+            return;
+        }
         bool test=args.Contains("--test");
         using var mutex=new System.Threading.Mutex(true,test?"axbro.test":"axbro.windows",out var first);
         if(!first){Environment.ExitCode=test?1:0;return;}

@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 using System.Windows.Automation;
 
 record Card(string id,string name,string amount,string caption,double? percent=null,
-    double? energy=null,bool? working=null,bool stale=false,string detail="");
+    double? energy=null,bool? working=null,bool stale=false,string detail="",long? resetAt=null);
 
 static class Quota
 {
@@ -19,7 +19,7 @@ static class Quota
         ["codex"]="Codex",["claude"]="Claude",["agy"]="Antigravity",
         ["workbuddy"]="WorkBuddy",["deepseek"]="DeepSeek Harness"
     };
-    public static Card Missing(string id,string text="请打开用量页") =>
+    public static Card Missing(string id,string text="等待后台同步") =>
         new(id,Names[id],"—",text,stale:true);
 
     public static string? Identify(string process) => process.ToLowerInvariant() switch {
@@ -35,12 +35,14 @@ static class Quota
     {
         var map=result["rateLimitsByLimitId"] as JsonObject;
         var b=map?.Count>0 ? map["codex"] : result["rateLimits"];
+        long? deadline=null;
         var rows=new List<(string label,double value,string reset)>();
         foreach(var key in new[]{"primary","secondary"}) {
             var w=b?[key];
             if(w?["usedPercent"]?.GetValue<double>() is not double used || used<0 || used>100) continue;
             var reset=w["resetsAt"]?.GetValue<long>();
             if(reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds()) continue;
+            if(rows.Count==0)deadline=reset;
             rows.Add((Duration(w["windowDurationMins"]?.GetValue<int>()),100-used,
                 reset is long t ? " · "+DateTimeOffset.FromUnixTimeSeconds(t).LocalDateTime.ToString("MM/dd HH:mm")+" 重置":""));
         }
@@ -49,7 +51,7 @@ static class Quota
         string info=string.Join("  |  ",rows.Select(r=>$"{r.label} {r.value:0.#}%{r.reset}"));
         if(result["rateLimitResetCredits"]?["availableCount"] is JsonNode credits) info+=" · 可重置 "+credits+" 次";
         return new("codex","Codex",$"{first.value:0.#}%",first.label+"剩余",first.value,first.value,
-            detail:(b?["planType"]?.ToString()??"")+" "+info);
+            detail:(b?["planType"]?.ToString()??"")+" "+info,resetAt:deadline);
     }
 
     static string? Locate(string? desktop)
