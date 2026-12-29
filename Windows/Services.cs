@@ -119,8 +119,8 @@ static class Follow
     public static bool Running(){
         using var current=Process.GetCurrentProcess();
         int session=current.SessionId;
-        foreach(var p in Process.GetProcessesByName("Codex"))using(p){
-            try { if(p.SessionId==session&&p.MainWindowHandle!=IntPtr.Zero)return true; }
+        foreach(var p in Process.GetProcessesByName("Codex").Concat(Process.GetProcessesByName("ChatGPT")))using(p){
+            try { if(p.SessionId==session&&p.MainWindowHandle!=IntPtr.Zero&&Quota.IsCodex(p))return true; }
             catch {}
         }
         return false;
@@ -144,4 +144,3 @@ static class Follow
         ()=>Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--linked"){UseShellExecute=false}),3000);
     public static bool ShouldClose(bool follow,bool seen,int misses)=>follow&&seen&&misses>=3;
 }
-

@@ -22,6 +22,13 @@ static class Quota
     public static Card Missing(string id,string text="等待后台同步") =>
         new(id,Names[id],"—",text,stale:true);
 
+    public static bool IsCodex(Process p){
+        if(p.ProcessName.Equals("Codex",StringComparison.OrdinalIgnoreCase))return true;
+        if(!p.ProcessName.Equals("ChatGPT",StringComparison.OrdinalIgnoreCase))return false;
+        var path=p.MainModule?.FileName;
+        return path!=null&&path.Contains(@"\WindowsApps\OpenAI.Codex_",StringComparison.OrdinalIgnoreCase)
+            &&path.EndsWith(@"\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase);
+    }
     public static string? Identify(string process) => process.ToLowerInvariant() switch {
         "codex"=>"codex","claude"=>"claude","antigravity"=>"agy",
         "workbuddy"=>"workbuddy","deepseek harness" or "deepseekharness" or "dsh"=>"deepseek", _=>null
@@ -104,7 +111,7 @@ static class Quota
             string line=string.Join(" ",items.Skip(i).Take(3));
             string pattern=id switch {
                 "workbuddy"=>@"^积分余额\s*[:：]?\s*(?<amount>"+num+@")\s*(?:刷新|$)",
-                "deepseek"=>@"^(?:余额|Balance)\s*[:：]?\s*(?<amount>[¥￥$]\s*"+num+@")(?=\s|$)",
+                "deepseek"=>@"^(?:充值余额|余额|Balance|Top-up balance)\s*[:：]?\s*(?<amount>[¥￥$]\s*"+num+@")(?=\s|$)",
                 _=>@"^(?<label>当前会话|本次会话|Current session|Weekly Limit Remaining|每周剩余额度|5[- ]Hour Limit Remaining|5 小时剩余额度|每周限额|Weekly limits?)\s*[:：]?\s*(?<prefix>已使用|已用|剩余)?\s*(?<amount>\d{1,3}(?:\.\d+)?)\s*%\s*(?<suffix>used|remaining|已用|剩余)?"
             };
             var match=Regex.Match(line,pattern,RegexOptions.IgnoreCase,TimeSpan.FromMilliseconds(100));
@@ -141,6 +148,10 @@ static class Quota
             buttons.Overlaps(new[]{"发送","发送消息","Send","Send message","Send prompt","Submit prompt"}) ? false : null;
         if(id=="claude"&&labels.Any(s=>s is "Free plan" or "Free 套餐")&&labels.Any(s=>s is "Billing" or "账单" or "Usage" or "用量"))
             return new(id,Names[id],"Free","未提供比例",working:working);
+        if(id=="deepseek"&&buttons.Overlaps(new[]{"账号与余额","Account & balance","Account and balance"})){
+            var balance=labels.SkipWhile(s=>s!="充值余额"&&s!="Top-up balance").Take(2).ToArray();
+            if(balance.Length==2)return ParseUI(id,balance) with {working=working};
+        }
         if(id=="deepseek"&&!buttons.Overlaps(new[]{"Connected","已连接","Account balance","账户余额"}))
             return Missing(id,"等待连接") with {working=working};
         return (id=="codex"?Missing(id):ParseUI(id,labels)) with { working=working };

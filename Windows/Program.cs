@@ -25,6 +25,12 @@ sealed partial class Dashboard : Form
     readonly Dictionary<string,(Card card,DateTime at)> cache=new();
     readonly Dictionary<string,DateTime> next=new();
     readonly bool test;
+    readonly bool live=Environment.GetCommandLineArgs().Contains("--verify-live");
+    void Record(string id,Card sample){
+        if(!live)return;
+        try {File.AppendAllText(Path.Combine(Folder,"verify","samples.tsv"),
+            $"{DateTime.UtcNow:O}\t{id}\t{sample.amount}\t{sample.stale}\t{sample.caption}\n");}catch(IOException){}
+    }
     bool refreshing,exit,ready;
     string orderPath=>Path.Combine(Folder,"order.json");
     Card[] members=Array.Empty<Card>();
@@ -60,6 +66,7 @@ sealed partial class Dashboard : Form
         test=testing;
         seen=!testing&&Environment.GetCommandLineArgs().Contains("--linked");
         opt=test?new():Options.Load();
+        if(live){opt.Sounds=false;opt.Follow=false;}
         alerts=new Alerts(opt,reset=>{Save();Options.Play(reset?opt.Reset:opt.Low,reset);});
         Text="axbro";
         BackColor=Color.FromArgb(23,32,46);
@@ -79,7 +86,7 @@ sealed partial class Dashboard : Form
         pin.CheckedChanged+=(_,_)=>TopMost=pin.Checked;
         menu.Items.Add(pin);
         menu.Items.Add("刷新",null,async (_,_)=>{next.Clear();await RefreshData();});
-        Setup(menu,pin);
+        if(!live)Setup(menu,pin);
         menu.Items.Add("退出",null,(_,_)=>{exit=true;Close();});
         tray.ContextMenuStrip=menu;
         tray.MouseClick+=(_,e)=>{if(e.Button==MouseButtons.Left) Reveal();};
@@ -92,7 +99,7 @@ sealed partial class Dashboard : Form
             try {
                 Directory.CreateDirectory(Folder);
                 SetIcon(null);
-                tray.Visible=!test;
+                tray.Visible=!test&&!live;
                 var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Folder,"WebView2"));
                 await view.EnsureCoreWebView2Async(env);
                 var core=view.CoreWebView2;
@@ -107,7 +114,7 @@ sealed partial class Dashboard : Form
                     catch(JsonException){}
                 }
                 core.WebMessageReceived+=(_,e)=>{
-                    if(test||e.Source!=uri) return;
+                    if(test||live||e.Source!=uri) return;
                     try {
                         var ids=JsonSerializer.Deserialize<string[]>(e.WebMessageAsJson);
                         if(ids?.Length==5&&ids.Distinct().Count()==5&&ids.All(Quota.Names.ContainsKey))
@@ -122,6 +129,7 @@ sealed partial class Dashboard : Form
                 if(!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(20))) throw new IOException("Crew.html");
                 ready=true;
                 if(test) { await Smoke(); Close(); return; }
+                if(live)Hide();
                 await RefreshData();
                 timer.Start();
             } catch(Exception e) {
@@ -175,7 +183,8 @@ sealed partial class Dashboard : Form
             var active=new Dictionary<string,(IntPtr handle,string? path)>();
             foreach(var process in Process.GetProcesses()) using(process) {
                 try {
-                    if(Quota.Identify(process.ProcessName) is not string id||active.ContainsKey(id)) continue;
+                    var id=Quota.IsCodex(process)?"codex":Quota.Identify(process.ProcessName);
+                    if(id==null||active.ContainsKey(id)) continue;
                     var handle=process.MainWindowHandle;
                     if(handle==IntPtr.Zero) continue;
                     active[id]=(handle,id=="codex"?process.MainModule?.FileName:null);
@@ -200,6 +209,7 @@ sealed partial class Dashboard : Form
                 Card result=Quota.Missing(id,"正在读取");
                 if(pending[id].IsCompleted){
                     result=pending[id].Result;
+                    Record(id,result);
                     pending.Remove(id);
                     if(result.caption=="等待连接"){cache.Remove(id);return result;}
                     if(!result.stale){
@@ -252,7 +262,7 @@ sealed partial class Dashboard : Form
             return;
         }
         bool test=args.Contains("--test");
-        using var mutex=new System.Threading.Mutex(true,test?"axbro.test":"axbro.windows",out var first);
+        using var mutex=new System.Threading.Mutex(true,test?"axbro.test":args.Contains("--verify-live")?"axbro.verify":"axbro.windows",out var first);
         if(!first){Environment.ExitCode=test?1:0;return;}
         ApplicationConfiguration.Initialize();
         Application.Run(new Dashboard(test));

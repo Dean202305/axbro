@@ -52,7 +52,7 @@ static class Background
         string[] open=id switch {
             "claude"=>new[]{"Settings","Settings…","Settings...","设置","设置…"},
             "agy"=>new[]{"Settings","设置","Open Settings","settings-button","settingsButton"},
-            "deepseek"=>new[]{"已连接","Connected","账户余额","Account balance"},
+            "deepseek"=>new[]{"已连接","Connected","账户余额","Account balance","账号菜单","Account menu"},
             _=>new[]{"账户菜单","账号菜单","用户菜单","个人中心","用户中心","个人头像","Account menu","Profile","User menu","Account","account-menu","profile-button","avatar-button"}
         };
         string[] tab=id switch {
@@ -66,12 +66,17 @@ static class Background
             .Cast<AutomationElement>().Where(x=>x.Current.Name is "Close" or "关闭")
             .Select(x=>string.Join(".",x.GetRuntimeId())).ToHashSet();
         if(!Press(entry,Eligible))return first;
+        bool settingsMenu=id=="deepseek"&&entry.Current.Name is ("账号菜单" or "Account menu");
         bool selected=false;
         AutomationElement? close=null;
         try{
             for(int i=0;i<8&&Eligible();i++){
                 Thread.Sleep(320);
                 if(!Eligible())break;
+                if(settingsMenu){
+                    if(Press(Find(root,new[]{"设置","Settings"}),Eligible))settingsMenu=false;
+                    continue;
+                }
                 if(close==null){
                     var candidates=root.FindAll(TreeScope.Descendants,new AndCondition(
                         new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
