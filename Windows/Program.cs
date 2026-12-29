@@ -211,7 +211,7 @@ sealed partial class Dashboard : Form
                     result=pending[id].Result;
                     Record(id,result);
                     pending.Remove(id);
-                    if(result.caption=="等待连接"){cache.Remove(id);return result;}
+                    if(result.caption is "等待连接" or "等待登录"){cache.Remove(id);return result;}
                     if(!result.stale){
                         cache[id]=(result,DateTime.UtcNow);
                         return result;
@@ -224,6 +224,7 @@ sealed partial class Dashboard : Form
             }
             members=active.Keys.Select(Collect).ToArray();
             members=members.Select(m=>alerts.Sample(m,DateTimeOffset.UtcNow.ToUnixTimeSeconds())).ToArray();
+            if(live)foreach(var card in members)Record("view-"+card.id,card);
             var codex=members.FirstOrDefault(m=>m.id=="codex");
             SetIcon(codex??members.FirstOrDefault());
             status.Text=members.Length==0?"打开 Codex、Claude、Antigravity、WorkBuddy 或 DeepSeek Harness":

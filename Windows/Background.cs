@@ -48,7 +48,7 @@ static class Background
         int pid=root.Current.ProcessId;
         bool Eligible()=>fixture?pid==Environment.ProcessId:Safe(handle,pid);
         var first=Quota.ReadUI(id,handle);
-        if(!first.stale||!navigate||!Eligible())return first;
+        if(!first.stale||first.caption=="等待登录"||!navigate||!Eligible())return first;
         string[] open=id switch {
             "claude"=>new[]{"Settings","Settings…","Settings...","设置","设置…"},
             "agy"=>new[]{"Settings","设置","Open Settings","settings-button","settingsButton"},

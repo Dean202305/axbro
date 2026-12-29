@@ -148,11 +148,14 @@ static class Quota
             buttons.Overlaps(new[]{"发送","发送消息","Send","Send message","Send prompt","Submit prompt"}) ? false : null;
         if(id=="claude"&&labels.Any(s=>s is "Free plan" or "Free 套餐")&&labels.Any(s=>s is "Billing" or "账单" or "Usage" or "用量"))
             return new(id,Names[id],"Free","未提供比例",working:working);
+        if(buttons.Overlaps(new[]{"登录","立即登录","Sign in","Log in","Continue with Google","使用 Google 登录"})&&
+            !buttons.Overlaps(new[]{"账号菜单","Account menu","已连接","Connected","Send","发送消息"}))
+            return Missing(id,"等待登录");
         if(id=="deepseek"&&buttons.Overlaps(new[]{"账号与余额","Account & balance","Account and balance"})){
             var balance=labels.SkipWhile(s=>s!="充值余额"&&s!="Top-up balance").Take(2).ToArray();
             if(balance.Length==2)return ParseUI(id,balance) with {working=working};
         }
-        if(id=="deepseek"&&!buttons.Overlaps(new[]{"Connected","已连接","Account balance","账户余额"}))
+        if(id=="deepseek"&&!buttons.Overlaps(new[]{"Connected","已连接","Account balance","账户余额","账号菜单","Account menu"}))
             return Missing(id,"等待连接") with {working=working};
         return (id=="codex"?Missing(id):ParseUI(id,labels)) with { working=working };
     }
