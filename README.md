@@ -8,14 +8,15 @@ macOS 菜单栏与 Windows 系统托盘 AI 额度看板。悬停或点击展开�
 
 ## Windows x64 预览版
 
-[下载 Windows 便携版](https://github.com/Dean202305/axbro/releases/download/v1.31.0-windows-preview.1/axbro-windows-x64.zip)
+[下载 Windows 便携版](https://github.com/Dean202305/axbro/releases/download/v1.31.0-windows-preview.2/axbro-windows-x64.zip)
 
-适用于 Windows 10/11 x64 的便携预览版。下载 `axbro-windows-x64.zip`，完整解压到独立目录，双击 `axbro.exe`。内含 .NET 运行时，需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。程序未进行 Windows 代码签名。
+适用于 Windows 10（2004 及以上）和 Windows 11 x64。退出旧版，将 `axbro-windows-x64.zip` 完整解压到固定目录，双击 `axbro.exe` 一次。内含 .NET 运行时，依赖 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。程序未进行 Windows 代码签名。
 
-- 悬停或单击托盘图标显示看板，右键可固定、刷新或退出。关闭窗口后保留托盘。角色支持拖动排序。
-- 每 5 秒检查有主窗口的受支持客户端。Codex 使用本机已登录的 app-server，显示账户实际额度、重置时间与可用次数。需要桌面端附带的 CLI 或 PATH 中的 codex.exe。
-- Claude、Antigravity、WorkBuddy 和 DeepSeek Harness 依赖 Windows UI Automation 可见的用量、积分或余额标签。请保持相关页面可见。隐藏页面、界面语言和客户端版本可能影响识别。没有可读数据时显示提示。任务状态根据发送和停止按钮估计。
-- 已在 Windows Server 2022 上验证打包程序启动、样例解析和 WebView2 角色切换。尚未实测 Windows 10/11 的真实账号。暂未移植 macOS 版的声音提醒、天气和自动跟随启动功能。
+- **托盘与启停**　悬停或点击展开，右键设置固定、提示音和天气。首次运行默认开启随 Codex 启停，在当前用户的登录启动项中注册轻量监听程序。检测到 Codex 窗口后打开看板，连续三轮未检测到后退出看板。监听程序继续等待下次启动。移除或迁移程序前可在托盘关闭此项。
+- **天气**　默认关闭。开启后可选 Windows 系统定位或指定城市。每 15 分钟刷新昼夜图标、天气和温度。查询使用 Open-Meteo，发送城市名或保留两位小数的坐标。
+- **声音**　Codex 低于 5% 和主额度窗口重置时分别提醒。选择系统 WAV 音效时自动播放。积分、人民币和美元的最低提醒值可单独设置。
+- **自动采样**　每 5 秒检查有主窗口的客户端。Codex 使用本机 app-server。其他四款通过 Windows UI Automation 读取，必要时在后台尝试进入账户菜单或用量面板，无需先手动打开。Claude 最多每 120 秒尝试一次后台导航，Antigravity 和 WorkBuddy 每 30 秒，DeepSeek Harness 每 15 秒。客户端处于前台时跳过导航。Antigravity 可回退至已安装的 agy CLI，单独标注来源。
+- **兼容性**　客户端控件名称、窗口状态、登录状态和系统权限可能限制读取。后台面板可能短暂显示。旧值超时会标记过期，无法读取时显示提示，不推算余额。Windows Server 2022 上已使用模拟窗口测试，尚未验证四款真实登录客户端。系统定位、扬声器和登录自启仍需 Windows 桌面实测。
 
 在 Windows 上使用 .NET 8 SDK 构建并运行自测
 
